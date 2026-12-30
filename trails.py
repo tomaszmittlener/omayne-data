@@ -1,16 +1,16 @@
 """Marked trails out of OpenStreetMap as small files for the Omayne app. See README.md for the format.
 
-python3 trails.py build OUT RELEASE country.opl:country.poly ...   writes OUT/*.trails and OUT/latest.json
+python3 trails.py build OUT RELEASE europe.pbf asia.pbf ...        writes OUT/*.trails and OUT/latest.json (needs osmium)
 python3 trails.py check OUT [PREVIOUS]                             fails when the files must not be published
 python3 trails.py test
 """
 import array
 import hashlib
 import json
-import math
 import os
 import re
 import struct
+import subprocess
 import sys
 import zlib
 
@@ -30,7 +30,7 @@ def text(value):
 
 
 def read(lines, routes, ways):
-    """Adds the routes and the ways of one country. A trail over a border is in two countries, each with its own part of the ways."""
+    """Adds the routes and the ways of one continent. A trail over a border is in two of them, each with its own part of the ways."""
     count = 0
     for line in lines:
         if line[0] == "r":
@@ -54,48 +54,6 @@ def read(lines, routes, ways):
             if len(points) >= 4 and len(points) > len(ways.get(way, ())):
                 ways[way] = points
     return count
-
-
-def polygons(lines):
-    """Rings of a .poly file, with True for a hole."""
-    rings, ring = [], None
-    for line in list(lines)[1:]:
-        words = line.split()
-        if ring is None:
-            if words and words[0] != "END":
-                ring = []
-                rings.append((words[0].startswith("!"), ring))
-        elif words[0] == "END":
-            ring = None
-        else:
-            ring.append((float(words[0]), float(words[1])))
-    return rings
-
-
-def inside(rings, x, y):
-    def within(ring):
-        odd = False
-        for (x1, y1), (x2, y2) in zip(ring, ring[1:] + ring[:1]):
-            if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
-                odd = not odd
-        return odd
-    return any(within(r) for hole, r in rings if not hole) and not any(within(r) for hole, r in rings if hole)
-
-
-def covered(countries):
-    """Squares of which a quarter or more lies in the countries, and whether all of it does. Beyond the border the trails are missing until the
-    neighbour is here too."""
-    squares = {}
-    steps = [i / 5 for i in range(6)]
-    for rings in countries:
-        xs, ys = zip(*(p for hole, ring in rings if not hole for p in ring))
-        for x in range(math.floor(min(xs) / SIDE), math.floor(max(xs) / SIDE) + 1):
-            for y in range(math.floor(min(ys) / SIDE), math.floor(max(ys) / SIDE) + 1):
-                if (x, y) not in squares:
-                    share = sum(any(inside(c, (x + a) * SIDE, (y + b) * SIDE) for c in countries) for a in steps for b in steps) / len(steps) ** 2
-                    if share >= 0.25:
-                        squares[x, y] = share == 1
-    return squares
 
 
 def touched(points):
@@ -131,35 +89,36 @@ def pack(square, routes, ways):
     return squeeze.compress(raw) + squeeze.flush()
 
 
-def write(folder, release, routes, ways, area, countries):
+def write(folder, release, routes, ways, counts):
     on = {}
     for route, (_, members) in routes.items():
         for way in members:
             if way in ways:
-                on.setdefault(way, set()).add(route)
-    squares = {square: [] for square in area}
+                its = on.setdefault(way, [])
+                if not its or its[-1] != route:  # a list, because a set for each of the ways of the world is too big
+                    its.append(route)
+    squares = {}
     for way, its in on.items():
         for square in touched(ways[way]):
-            if square in squares:
-                squares[square].append((way, its))
+            squares.setdefault(square, []).append((way, its))
     files = {}
-    for square in sorted(s for s in squares if area[s] or squares[s]):
+    for square in sorted(squares):
         files.setdefault(name(*square), []).append(square)
     index = {}
     for file, its in files.items():
         at = len(MAGIC) + 4 + ENTRY.size * len(its)
         head, body = MAGIC + struct.pack("<I", len(its)), []
         for square in its:
-            data = pack(squares[square], routes, ways) if squares[square] else b""
+            data = pack(squares[square], routes, ways)
             head += ENTRY.pack(*square, at, len(data), hashlib.sha256(data).digest())
             body.append(data)
             at += len(data)
         with open(os.path.join(folder, file + ".trails"), "wb") as f:
             f.write(head + b"".join(body))
         index[file] = {"size": at, "header": hashlib.sha256(head).hexdigest()}
-    latest = {"release": release, "base": BASE + release + "/", "countries": countries, "files": index}
+    latest = {"release": release, "base": BASE + release + "/", "routes": counts, "files": index}
     with open(os.path.join(folder, "latest.json"), "w") as f:
-        json.dump(latest, f, indent=1)
+        json.dump(latest, f, separators=(",", ":"))
 
 
 def squares_of(path):
@@ -170,7 +129,7 @@ def squares_of(path):
         x, y, at, length, digest = ENTRY.unpack_from(data, 8 + i * ENTRY.size)
         part = data[at:at + length]
         assert hashlib.sha256(part).digest() == digest, (path, x, y)
-        yield (x, y), json.loads(zlib.decompress(part, -15)) if part else {"routes": [], "ways": []}
+        yield (x, y), json.loads(zlib.decompress(part, -15))
 
 
 def check(folder, previous=None, known=KNOWN):
@@ -183,10 +142,11 @@ def check(folder, previous=None, known=KNOWN):
             painted[square] = sum("osmc:symbol" in r["tags"] for r in content["routes"])
     for square in known:
         assert painted.get(square, 0) >= 10, f"only {painted.get(square, 0)} painted trails in {square}"
-    for country, count in (previous or {}).get("countries", {}).items():
-        now = latest["countries"].get(country, 0)
-        assert now >= count * 0.95, f"{country}: {now} trails, {count} before"
-    print(f"{len(painted)} squares, {len(latest['files'])} files, {sum(f['size'] for f in latest['files'].values()) / 1e6:.1f} MB, {latest['countries']}")
+    assert len(latest["files"]) <= 1000, "more files than a release of GitHub can hold"
+    for part, count in (previous or {}).get("routes", {}).items():
+        now = latest["routes"].get(part, 0)
+        assert now >= count * 0.95, f"{part}: {now} trails, {count} before"
+    print(f"{len(painted)} squares, {len(latest['files'])} files, {sum(f['size'] for f in latest['files'].values()) / 1e6:.1f} MB, {latest['routes']}")
 
 
 def test():
@@ -198,20 +158,15 @@ def test():
     routes, ways = {}, {}
     assert (read(one, routes, ways), read(two, routes, ways)) == (1, 1)
     assert set(ways) == {10, 12} and routes[1] == ({"route": "hiking", "name": "Główny Szlak", "osmc:symbol": "red:white:red_bar"}, [10, 11, 12])
-    box = polygons(["none", "1", " 15.5 50.5", " 16.2 50.5", " 16.2 51.6", " 15.5 51.6", "END", "!2", " 15.55 51.3", " 15.6 51.3", " 15.6 51.4", "END", "END"])
-    area = covered([box])
-    assert {s for s in area if area[s]} == {(62, 202), (63, 202), (62, 203), (63, 203), (62, 204), (63, 204), (63, 205)}, area  # the hole takes (62, 205)
-    assert area[64, 203] is False and (65, 203) not in area
     assert (name(62, 203), name(-1, -1), name(-20, 0)) == ("E15_N50", "W5_S5", "W5_N0")
     with tempfile.TemporaryDirectory() as folder:
-        write(folder, "data-1", routes, ways, area, {"a": 1})
+        write(folder, "data-1", routes, ways, {"a": 1})
         found = dict(squares_of(os.path.join(folder, "E15_N50.trails")))
         assert [w["i"] for w in found[(62, 203)]["ways"]] == [10] and [w["i"] for w in found[(63, 203)]["ways"]] == [10, 12]
         assert found[(63, 203)]["ways"][0] == {"i": 10, "r": [0], "l": [1560000, 5080000, 10000, 0, 10000, 0]}
-        assert found[(63, 204)]["ways"][0]["i"] == 12 and found[(62, 202)]["ways"] == []
-        assert (64, 203) not in found  # nobody knows whether it has trails
-        check(folder, {"countries": {"a": 1}}, known=())
-        for bad in (lambda: check(folder, {"countries": {"a": 2}}, known=()), lambda: check(folder)):
+        assert found[(63, 204)]["ways"][0]["i"] == 12 and (62, 202) not in found  # no trails there
+        check(folder, {"routes": {"a": 1}}, known=())
+        for bad in (lambda: check(folder, {"routes": {"a": 2}}, known=()), lambda: check(folder)):
             try:
                 bad()
             except AssertionError:
@@ -223,13 +178,13 @@ def test():
 if __name__ == "__main__":
     command, *args = sys.argv[1:]
     if command == "build":
-        routes, ways, area, countries = {}, {}, [], {}
-        for pair in args[2:]:
-            lines, poly = pair.split(":")
-            with open(lines, encoding="utf-8") as f:
-                countries[os.path.basename(lines).removesuffix(".opl")] = read(f, routes, ways)
-            area.append(polygons(open(poly)))
-        write(args[0], args[1], routes, ways, covered(area), countries)
+        routes, ways, counts = {}, {}, {}
+        for path in args[2:]:
+            opl = subprocess.Popen(["osmium", "cat", "--no-progress", "-f", "opl", "-o", "-", path], stdout=subprocess.PIPE, encoding="utf-8")
+            counts[os.path.basename(path).removesuffix(".pbf")] = read(opl.stdout, routes, ways)
+            assert opl.wait() == 0, path
+            print(path, len(routes), "routes", len(ways), "ways", flush=True)
+        write(args[0], args[1], routes, ways, counts)
     elif command == "check":
         check(args[0], json.load(open(args[1])) if len(args) > 1 and os.path.exists(args[1]) else None)
     else:

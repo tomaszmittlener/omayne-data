@@ -1,12 +1,103 @@
 name: Trails
+
 on:
-  workflow_dispatch:
+  schedule:
+    - cron: "17 3 4 * *" # once a month
+  workflow_dispatch: # on another branch: builds and uploads a release, but the app does not follow it
+
+permissions:
+  contents: write
+
+concurrency: trails
+
 jobs:
-  probe:
+  # One machine for each continent, because the whole planet does not fit on one. Together they leave no gaps;
+  # Antarctica has no trails.
+  extract:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 300
+    strategy:
+      max-parallel: 3 # Geofabrik gives the files for free
+      matrix:
+        part: [europe, asia, north-america, africa, south-america, russia, australia-oceania, central-america]
+    env:
+      PART: ${{ matrix.part }}
     steps:
-      - run: |
-          nproc; free -g; df -h / /mnt; sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
-          curl -s -A omayne-data -r 0-1999999999 -o /mnt/work/x -w 'geofabrik %{speed_download} B/s\n' https://download.geofabrik.de/europe-latest.osm.pbf
-          sudo apt-get install -qy osmium-tool >/dev/null; osmium version | head -1
+      - run: sudo apt-get update -q && sudo apt-get install -qy osmium-tool
+
+      - name: Only the trails
+        run: |
+          # The bigger disk of the two; Europe alone has 36 GB.
+          room=$(df --output=avail,target / /mnt | tail -n +2 | sort -rn | head -1 | awk '{print $2}')
+          work="${room%/}/work"; sudo mkdir -p "$work"; sudo chown "$USER" "$work"; cd "$work"; df -h .
+          curl -fsSL --retry 8 --retry-delay 60 --retry-all-errors -C - -A omayne-data -O "https://download.geofabrik.de/$PART-latest.osm.pbf"
+          curl -fsSL --retry 8 --retry-delay 60 -A omayne-data "https://download.geofabrik.de/$PART-latest.osm.pbf.md5" | md5sum -c
+          osmium tags-filter --no-progress -o routes.pbf "$PART-latest.osm.pbf" r/route=hiking,foot,bicycle,mtb
+          rm "$PART-latest.osm.pbf"
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          osmium add-locations-to-ways --no-progress -o "$GITHUB_WORKSPACE/out/$PART.pbf" routes.pbf
+          ls -la "$GITHUB_WORKSPACE/out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.part }}
+          path: out
+          retention-days: 3
+          compression-level: 0
+          overwrite: true
+
+  build:
+    needs: extract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 trails.py test
+      - run: sudo apt-get update -q && sudo apt-get install -qy osmium-tool
+      - uses: actions/download-artifact@v4
+        with:
+          path: work
+          merge-multiple: true
+
+      - name: Files
+        run: |
+          RELEASE="data-$(date -u +%Y%m%d)-${{ github.run_number }}"
+          echo "RELEASE=$RELEASE" >> "$GITHUB_ENV"
+          mkdir out
+          python3 trails.py build out "$RELEASE" work/*.pbf
+          python3 trails.py check out v1/latest.json
+          ls -laS out | head
+
+      # The app follows v1/latest.json, so nothing changes for it before the last step.
+      - name: Release
+        run: |
+          gh release view "$RELEASE" >/dev/null 2>&1 || gh release create "$RELEASE" --title "$RELEASE" \
+            --notes "Marked trails of the world. © OpenStreetMap contributors, ODbL 1.0."
+          # GitHub slows down whoever sends many files at once, so a refused part waits and comes again.
+          ls out/*.trails | xargs -n 40 > parts
+          while read -r files; do
+            for wait in 60 300 900 1800 0; do
+              gh release upload "$RELEASE" $files --clobber < /dev/null && break
+              [ "$wait" = 0 ] && exit 1
+              sleep "$wait"
+            done
+          done < parts
+          # What everybody can load now, not what was sent.
+          mkdir up && cd up
+          ls ../out | grep 'trails$' | sed "s|.*|https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE/&|" |
+            xargs -P 8 -n 20 curl -fsSL --retry 5 --retry-delay 20 --retry-all-errors --remote-name-all
+          cp ../out/latest.json . && cd .. && python3 trails.py check up v1/latest.json
+
+      - name: Make it current
+        if: github.ref == 'refs/heads/main'
+        run: |
+          mkdir -p v1 && cp out/latest.json v1/latest.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add v1/latest.json
+          git diff --cached --quiet || git commit -qm "data: $RELEASE"
+          git push
+          gh release list --limit 100 --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[].tagName' | grep '^data-' | tail -n +4 |
+            while read -r old; do gh release delete "$old" --yes --cleanup-tag; done
