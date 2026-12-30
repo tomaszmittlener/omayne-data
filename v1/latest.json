@@ -1,0 +1,35 @@
+{
+ "release": "data-20261230",
+ "base": "https://github.com/tomaszmittlener/omayne-data/releases/download/data-20261230/",
+ "countries": {
+  "poland": 7841,
+  "czech-republic": 11089,
+  "slovakia": 5335
+ },
+ "files": {
+  "E10_N50": {
+   "size": 1613641,
+   "header": "a696d363da82aecfc3d92d1de7d95d08539b1a223f38d2204d6c133e61bdadea"
+  },
+  "E10_N45": {
+   "size": 1989510,
+   "header": "f9121e7c1be729cca7e470d982443bda6946ba39e641e17c2a102017b279c3f6"
+  },
+  "E15_N45": {
+   "size": 6915765,
+   "header": "ee70d8de9b7348a609ffe9ad353943a3f109ddf3a2939840eebd7e9bf9778b9e"
+  },
+  "E15_N50": {
+   "size": 8515969,
+   "header": "a67cf30253b6f2b9a05b439f55eed75ddfa1659e28863c290a765097e2978091"
+  },
+  "E20_N45": {
+   "size": 2237913,
+   "header": "ad9b7bb0e810595d22a0fa2ba53e86cd4b606fc72be52b3c741f5232f07d60b6"
+  },
+  "E20_N50": {
+   "size": 3247035,
+   "header": "693ed453da94ec43a1cc1a40fd13f7b723c610ab5457522297b690d101bbf487"
+  }
+ }
+}
