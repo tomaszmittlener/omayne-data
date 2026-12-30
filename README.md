@@ -10,8 +10,9 @@ Now: marked trails of Poland, Czechia and Slovakia. Then Europe, then the world.
 - `v1/latest.json` names the current release (`base`) and its files. An app reads only this file to find out what is new.
 - A release holds one file for each square of 5 x 5 degrees, for example `E15_N50.trails`, named after its south-west corner. Its header says
   where each square of a quarter of a degree lies, so a phone loads only the parts of its region (HTTP range requests).
-- Only squares that lie in the countries as a whole are in the files. A square without trails is there with the length 0, so an app can tell
-  "no trails" from "not known".
+- A square is in the files when a quarter of it or more lies in the countries. On a border the trails of the other side are missing until that
+  country is here too. A square that lies in the countries as a whole and has no trails is there with the length 0, so an app can tell "no
+  trails" from "not known".
 - A new release becomes current only when all its files are up and checked. The last three stay; going back is one change of `latest.json`.
 - Another format gets another folder (`v2/`). Older apps go on reading `v1/`.
 

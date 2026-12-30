@@ -1,6 +1,6 @@
 {
- "release": "data-20261230",
- "base": "https://github.com/tomaszmittlener/omayne-data/releases/download/data-20261230/",
+ "release": "data-20261230-2",
+ "base": "https://github.com/tomaszmittlener/omayne-data/releases/download/data-20261230-2/",
  "countries": {
   "poland": 7841,
   "czech-republic": 11089,
@@ -8,28 +8,28 @@
  },
  "files": {
   "E10_N50": {
-   "size": 1613641,
-   "header": "a696d363da82aecfc3d92d1de7d95d08539b1a223f38d2204d6c133e61bdadea"
+   "size": 2591654,
+   "header": "5c10aff1a0a27ebd9ed3e993a3ea72b1114d4510bc09687c38925a570a5e5e03"
   },
   "E10_N45": {
-   "size": 1989510,
-   "header": "f9121e7c1be729cca7e470d982443bda6946ba39e641e17c2a102017b279c3f6"
+   "size": 2565362,
+   "header": "ea748a491099c82e499b117087d32a2fbf9bf7baa9e689be0d5a73c518db58b3"
   },
   "E15_N45": {
-   "size": 6915765,
-   "header": "ee70d8de9b7348a609ffe9ad353943a3f109ddf3a2939840eebd7e9bf9778b9e"
+   "size": 7516165,
+   "header": "cee1df3c4034ec7ac49d520558e5e80180019639245ea10d84a709be65e613bf"
   },
   "E15_N50": {
-   "size": 8515969,
-   "header": "a67cf30253b6f2b9a05b439f55eed75ddfa1659e28863c290a765097e2978091"
+   "size": 8554697,
+   "header": "84a75763133e62d22c444ac5f9c619cf9ae457cc6a8da43ff8f1aba83b555f95"
   },
   "E20_N45": {
-   "size": 2237913,
-   "header": "ad9b7bb0e810595d22a0fa2ba53e86cd4b606fc72be52b3c741f5232f07d60b6"
+   "size": 2619719,
+   "header": "0df1d5a434dff019136f48b6e11d35fbbe5471d7c9e8d2622c62f92867a25955"
   },
   "E20_N50": {
-   "size": 3247035,
-   "header": "693ed453da94ec43a1cc1a40fd13f7b723c610ab5457522297b690d101bbf487"
+   "size": 3524204,
+   "header": "ec98ccf7cf5209a01b9d4031284c53b431a02a19f83431c96d978516846e81bc"
   }
  }
 }

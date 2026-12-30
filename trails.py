@@ -83,15 +83,18 @@ def inside(rings, x, y):
 
 
 def covered(countries):
-    """Squares that lie in the countries as a whole. In the others a part of the trails would be missing without a word."""
-    squares = set()
+    """Squares of which a quarter or more lies in the countries, and whether all of it does. Beyond the border the trails are missing until the
+    neighbour is here too."""
+    squares = {}
     steps = [i / 5 for i in range(6)]
     for rings in countries:
         xs, ys = zip(*(p for hole, ring in rings if not hole for p in ring))
         for x in range(math.floor(min(xs) / SIDE), math.floor(max(xs) / SIDE) + 1):
             for y in range(math.floor(min(ys) / SIDE), math.floor(max(ys) / SIDE) + 1):
-                if (x, y) not in squares and all(any(inside(c, (x + a) * SIDE, (y + b) * SIDE) for c in countries) for a in steps for b in steps):
-                    squares.add((x, y))
+                if (x, y) not in squares:
+                    share = sum(any(inside(c, (x + a) * SIDE, (y + b) * SIDE) for c in countries) for a in steps for b in steps) / len(steps) ** 2
+                    if share >= 0.25:
+                        squares[x, y] = share == 1
     return squares
 
 
@@ -140,7 +143,7 @@ def write(folder, release, routes, ways, area, countries):
             if square in squares:
                 squares[square].append((way, its))
     files = {}
-    for square in sorted(squares):
+    for square in sorted(s for s in squares if area[s] or squares[s]):
         files.setdefault(name(*square), []).append(square)
     index = {}
     for file, its in files.items():
@@ -197,7 +200,8 @@ def test():
     assert set(ways) == {10, 12} and routes[1] == ({"route": "hiking", "name": "Główny Szlak", "osmc:symbol": "red:white:red_bar"}, [10, 11, 12])
     box = polygons(["none", "1", " 15.5 50.5", " 16.2 50.5", " 16.2 51.6", " 15.5 51.6", "END", "!2", " 15.55 51.3", " 15.6 51.3", " 15.6 51.4", "END", "END"])
     area = covered([box])
-    assert area == {(62, 202), (63, 202), (62, 203), (63, 203), (62, 204), (63, 204), (63, 205)}, area  # the hole takes (62, 205)
+    assert {s for s in area if area[s]} == {(62, 202), (63, 202), (62, 203), (63, 203), (62, 204), (63, 204), (63, 205)}, area  # the hole takes (62, 205)
+    assert area[64, 203] is False and (65, 203) not in area
     assert (name(62, 203), name(-1, -1), name(-20, 0)) == ("E15_N50", "W5_S5", "W5_N0")
     with tempfile.TemporaryDirectory() as folder:
         write(folder, "data-1", routes, ways, area, {"a": 1})
@@ -205,6 +209,7 @@ def test():
         assert [w["i"] for w in found[(62, 203)]["ways"]] == [10] and [w["i"] for w in found[(63, 203)]["ways"]] == [10, 12]
         assert found[(63, 203)]["ways"][0] == {"i": 10, "r": [0], "l": [1560000, 5080000, 10000, 0, 10000, 0]}
         assert found[(63, 204)]["ways"][0]["i"] == 12 and found[(62, 202)]["ways"] == []
+        assert (64, 203) not in found  # nobody knows whether it has trails
         check(folder, {"countries": {"a": 1}}, known=())
         for bad in (lambda: check(folder, {"countries": {"a": 2}}, known=()), lambda: check(folder)):
             try:
