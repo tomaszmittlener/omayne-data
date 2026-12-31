@@ -32,9 +32,9 @@ jobs:
           room=$(df --output=avail,target / /mnt | tail -n +2 | sort -rn | head -1 | awk '{print $2}')
           work="${room%/}/work"; sudo mkdir -p "$work"; sudo chown "$USER" "$work"; cd "$work"; df -h .
           # "latest" leads to a file with a date. Every night it leads to another one, also in the middle of a download.
-          url=$(curl -fsSIL --retry 8 --retry-delay 60 -A omayne-data -o /dev/null -w '%{url_effective}' "https://download.geofabrik.de/$PART-latest.osm.pbf")
+          url=$(curl -fsSIL --retry 8 --retry-delay 60 --retry-all-errors -A omayne-data -o /dev/null -w '%{url_effective}' "https://download.geofabrik.de/$PART-latest.osm.pbf")
           curl -fsSL --retry 8 --retry-delay 60 --retry-all-errors -C - -A omayne-data -O "$url"
-          curl -fsSL --retry 8 --retry-delay 60 -A omayne-data "$url.md5" | md5sum -c
+          curl -fsSL --retry 8 --retry-delay 60 --retry-all-errors -A omayne-data "$url.md5" | md5sum -c
           osmium tags-filter --no-progress -o routes.pbf "${url##*/}" r/route=hiking,foot,bicycle,mtb
           rm "${url##*/}"
           mkdir -p "$GITHUB_WORKSPACE/out"
