@@ -9,9 +9,11 @@ on:
       licence: # the traces before September 2012 came under CC BY-SA, later ones under ODbL
         description: Licence of the result
         default: CC BY-SA 2.0
-      roads: # europe is right; a small one, such as europe/germany/sachsen, is for a test on another branch
-        description: Geofabrik extract with the roads under the bicycles
-        default: europe
+      # The mirror of a university, where Geofabrik sends everybody for this file. Geofabrik itself often refuses the machines of GitHub.
+      # A smaller file is for a test: it makes no release.
+      roads:
+        description: The roads of Europe (osm.pbf, with a .md5 beside it)
+        default: https://ftp.gwdg.de/pub/misc/openstreetmap/download.geofabrik.de/europe-latest.osm.pbf
 
 permissions:
   contents: write
@@ -41,6 +43,12 @@ jobs:
           # The bigger disk of the two.
           room=$(df --output=avail,target / /mnt | tail -n +2 | sort -rn | head -1 | awk '{print $2}')
           work="${room%/}/work"; sudo mkdir -p "$work"; sudo chown "$USER" "$work"; echo "WORK=$work" >> "$GITHUB_ENV"; cd "$work"; df -h .
+          # The roads first: they are the biggest, and only a part of them stays. The file changes every night.
+          time curl -fsSL --retry 8 --retry-delay 60 --retry-all-errors -C - -A omayne-data -o all.pbf "$ROADS"
+          sum=$(curl -fsSL --retry 8 --retry-delay 60 --retry-all-errors -A omayne-data "$ROADS.md5" | cut -d ' ' -f 1)
+          echo "$sum  all.pbf" | md5sum -c
+          time osmium tags-filter --no-progress -o roads.pbf all.pbf w/highway
+          rm all.pbf
           curl -fsSL --retry 8 --retry-delay 60 --retry-all-errors -C - -A omayne-data -o dump.gpx.bz2 "$SOURCE"
           # What is public now. A trace that somebody took back since then is left out.
           curl -fsSL --retry 8 --retry-delay 60 --retry-all-errors -A omayne-data -o ids.txt https://planet.openstreetmap.org/gpx_ids/identifiable.txt
@@ -57,13 +65,6 @@ jobs:
         run: |
           set -o pipefail
           cd "$WORK"
-          # "latest" leads to a file with a date. Every night it leads to another one, also in the middle of a download.
-          url=$(curl -fsSIL --retry 8 --retry-delay 60 --retry-all-errors -A omayne-data -o /dev/null -w '%{url_effective}' "https://download.geofabrik.de/$ROADS-latest.osm.pbf")
-          time curl -fsSL --retry 8 --retry-delay 60 --retry-all-errors -C - -A omayne-data -o all.pbf "$url"
-          sum=$(curl -fsSL --retry 8 --retry-delay 60 --retry-all-errors -A omayne-data "$url.md5" | cut -d ' ' -f 1)
-          echo "$sum  all.pbf" | md5sum -c
-          time osmium tags-filter --no-progress -o roads.pbf all.pbf w/highway
-          rm all.pbf; ls -la; df -h .
           # The places of the nodes lie in a file: for all of Europe they are too many for the memory.
           time osmium add-locations-to-ways --no-progress -i sparse_file_array,"$PWD/places" -f opl,locations_on_ways=true -o - roads.pbf |
             "$RUNNER_TEMP/heat" roads "$GITHUB_WORKSPACE/v1/latest.json" cells
@@ -80,7 +81,7 @@ jobs:
 
       # The app follows heat/v1/latest.json, so nothing changes for it before the last step.
       - name: Release
-        if: inputs.roads == 'europe'
+        if: endsWith(inputs.roads, '/europe-latest.osm.pbf')
         run: |
           gh release view "$RELEASE" >/dev/null 2>&1 || gh release create "$RELEASE" --title "$RELEASE" --latest=false \
             --notes "Where people walk, ride and drive: counts of GPS traces. © OpenStreetMap contributors, $LICENCE. Not a part of the trails (data-...), which have another licence."
@@ -100,7 +101,7 @@ jobs:
           cp ../out/latest.json . && cd .. && "$RUNNER_TEMP/heat" check up heat/v1/latest.json
 
       - name: Make it current
-        if: github.ref == 'refs/heads/main' && inputs.roads == 'europe'
+        if: github.ref == 'refs/heads/main' && endsWith(inputs.roads, '/europe-latest.osm.pbf')
         run: |
           mkdir -p heat/v1 && cp out/latest.json heat/v1/latest.json
           git config user.name "github-actions[bot]"

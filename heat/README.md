@@ -7,19 +7,29 @@ uploaded to OpenStreetMap. Europe only, the same files of 5 x 5 degrees as the t
 [new weekly dump](https://github.com/openstreetmap/chef/pull/887). When it is there, `.github/workflows/heat.yml` gets its address, and the
 files stay the same for the app. The new dump is much bigger (its author expects 125 to 170 GB), so it will need a bigger disk than that of a GitHub machine.
 
-`heat.go` makes the files, `heat_test.go` checks its rules, `.github/workflows/heat.yml` runs it by hand. `heat/v1/latest.json` names the
+`heat.go` and `bikes.go` make the files, `heat_test.go` checks their rules, `.github/workflows/heat.yml` runs it by hand. `heat/v1/latest.json` names the
 current release (`heat-...`); `report.json` in the release has the kilometres of each mode and of all that was thrown out.
 
 The first run (2026-12-31): 235,483 traces in 15 minutes on a GitHub machine, 138,413 of them used, 16 GB of loose cells on the disk, 68 MB of files.
 Used kilometres: car 61 %, bicycle 19 %, unknown 12 %, foot 7.5 %. Where the words of a trace name a mode, the speed alone says the same for 94 % of the
 kilometres by car and 79 % by bicycle; on foot 60 %, because drives to the trailhead are in those traces.
 
+The rule for the kind of bicycle was found on 6,090 rides in seven regions of Germany, Poland and Czechia. Of the rides that say MTB it calls 83 % MTB, of
+those that say road bike 73 % (only 33 rides) and none gravel or MTB. One of eight touring rides comes out as MTB. Nobody can check `gravel` on this
+dump: in 2013 hardly anybody used the word.
+
 ## What is counted
 
 - Each trace counts once for each place, so a slow or a repeated round is not more popular. The same recording uploaded twice counts once.
 - **Mode** comes from the speed of each leg, not from the whole trace: a drive to the trailhead is a car, the walk after it is on foot. Words
   in the name, description and tags in many languages ("Radtour", "hiking", "авто") decide where the speed fits more than one mode.
-  What fits none well, and traces without a time, are `unknown`. Speed does not tell a road bike from a mountain bike.
+  What fits none well, and traces without a time, are `unknown`. A steady ride above 27 km/h without words is one of them: a strong rider on a road
+  bike and a slow car look the same.
+- **Kind of bicycle** (`bikes.go`) comes from the whole ride and the roads of today's OpenStreetMap under it:
+  `road` = at least 95 % asphalt, 15 km, half of the time above 21 km/h and a tenth above 27 km/h. `mtb` = at least 15 % without asphalt and 3 % on
+  narrow or difficult paths (or on rough tracks, when 40 % are without asphalt). `gravel` = at least 20 % without asphalt, and not `mtb`. The rest, and
+  rides under 5 km, are `untyped`. What the author wrote ("Rennrad", "MTB") wins.
+  Where OpenStreetMap does not know the surface, the kind of road says it: a street is asphalt, a track is gravel, a path is a path.
 - Thrown out: trains, planes, boats and skis by their words, anything faster than a car, jumps of the receiver, lines between points more than
   500 m apart. A slow train that nobody named stays in as a car.
 
@@ -42,9 +52,13 @@ a degree x and y (int32), offset and length (uint32) and the SHA-256 of its part
 | for each of the five layers: 4 | number of its cells n (uint32) |
 | n varints (LEB128) | the way from the cell before, row after row, the first one from -1. Place = (row - first row) x width + column - first column |
 | n bytes | the step of each cell, 1 to 7 |
+| at the end, after the five layers: a byte for each cell of `bicycle` | the kind of bicycle, in the order of the cells of that layer: 0 `untyped`, 1 `road`, 2 `gravel`, 3 `mtb` (`kinds` in `latest.json`) |
 
 The layers come in this order: `foot`, `bicycle`, `car`, `unknown`, `all`. `all` counts a trace once whatever its mode, so it is not the sum, and it
 also shows places where no mode alone has 3.
+
+A place has a kind when at least two bicycles there had it, a third of all bicycles there, and more than any other kind. The bicycles are counted together, so
+the limit of 3 traces is for all of them, not for each kind. Release `heat-20261231-1` has no kinds yet.
 
 A cell is one pixel of a 256 px Web Mercator tile of zoom 13 (`zoom` 21 in `latest.json` = 2^21 columns in the world), about 12 m at 50 degrees
 north. The tile of a cell is column / 256 and row / 256. A cell belongs to the square with its middle, so no cell is there twice.
