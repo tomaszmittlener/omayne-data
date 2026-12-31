@@ -215,10 +215,16 @@ def check(folder, previous=None, known=KNOWN):
         assert painted.get(square, 0) >= 10, f"only {painted.get(square, 0)} painted trails in {square}"
         assert spots[square] >= 10, f"only {spots[square]} points in {square}"
     assert len(latest["files"]) <= 1000, "more files than a release of GitHub can hold"
-    for what in ("routes", "points"):
-        for part, count in (previous or {}).get(what, {}).items():
+    assert latest["routes"], "no part of the world"
+    before = previous or {"routes": {}}
+    # A part that failed never gets here, because the job builds only when all of its parts are there. So a missing one was taken out on purpose.
+    gone = before["routes"].keys() - latest["routes"].keys()
+    if gone:
+        print("left out:", *sorted(gone))
+    for what in ("routes",) if gone else ("routes", "points"):  # points are counted for all parts together
+        for part, count in before.get(what, {}).items():
             now = latest[what].get(part, 0)
-            assert now >= count * 0.95, f"{part}: {now} {what}, {count} before"
+            assert part in gone or now >= count * 0.95, f"{part}: {now} {what}, {count} before"
     print(f"{len(painted)} squares, {len(latest['files'])} files, {sum(f['size'] for f in latest['files'].values()) / 1e6:.1f} MB, {latest['routes']}, {latest['points']}")
 
 
@@ -252,7 +258,8 @@ def test():
         assert [p["k"] for p in found[(62, 203)]["points"]] == ["spring", "tower"] and "points" not in found[(63, 204)]
         assert dict(squares_of(os.path.join(folder, "E135_N35.trails")))[(556, 140)] == {"routes": [], "ways": [], "points": [spots["n3"]]}  # no trails, but a castle
         check(folder, {"routes": {"a": 1}}, known=())
-        for bad in (lambda: check(folder, {"routes": {"a": 2}}, known=()), lambda: check(folder, {"points": {"spring": 2}}, known=()), lambda: check(folder)):
+        check(folder, {"routes": {"a": 1, "b": 9}, "points": {"spring": 9}}, known=())  # b was taken out
+        for bad in (lambda: check(folder, {"routes": {"a": 2}}, known=()), lambda: check(folder, {"routes": {"a": 1}, "points": {"spring": 2}}, known=()), lambda: check(folder, {"routes": {"a": 2, "b": 9}}, known=()), lambda: check(folder)):
             try:
                 bad()
             except AssertionError:

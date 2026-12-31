@@ -3,7 +3,7 @@
 Offline data for the Omayne trip planner (cycling and walking), built from OpenStreetMap once a month and published as
 [releases](https://github.com/tomaszmittlener/omayne-data/releases). The app reads plain files; no program runs for it.
 
-Now, for the whole world: marked trails, and points that help to find the way (springs, mountain huts, huts without a keeper, castles, viewing
+Now, for Europe (other continents follow one at a time): marked trails, and points that help to find the way (springs, mountain huts, huts without a keeper, castles, viewing
 towers, glaciers with a name).
 
 ## How it works
@@ -11,11 +11,12 @@ towers, glaciers with a name).
 - `v1/latest.json` names the current release (`base`) and its files. An app reads only this file to find out what is new.
 - A release holds one file for each square of 5 x 5 degrees, for example `E15_N50.trails`, named after its south-west corner. Its header says
   where each square of a quarter of a degree lies, so a phone loads only the parts of its region (HTTP range requests).
-- Only squares with trails or points are in the files. A square, or a whole file, that is not there means "nothing here".
+- Only squares with trails or points are in the files. A square, or a whole file, that is not there means "nothing here", or a continent
+  that is not in the files yet: `routes` in `latest.json` names those that are.
 - A new release becomes current only when all its files are up and checked. The last three stay; going back is one change of `latest.json`.
 - Another format gets another folder (`v2/`). Older apps go on reading `v1/`.
 
-`trails.py` makes the files, `.github/workflows/trails.yml` runs it once a month with the files of the continents of [Geofabrik](https://download.geofabrik.de).
+`trails.py` makes the files, `.github/workflows/trails.yml` runs it once a month with the continents of [Geofabrik](https://download.geofabrik.de).
 
 ## Format 1
 

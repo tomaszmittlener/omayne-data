@@ -15,8 +15,9 @@ permissions:
 concurrency: trails
 
 jobs:
-  # One machine for each continent, because the whole planet does not fit on one. Together they leave no gaps:
-  # all trails of Russia are in Europe and Asia (counted on 2026-12-31), and Antarctica has none.
+  # Europe only while the app is being built (since 2026-12-31). The others come back one at a time: asia, north-america, africa,
+  # south-america, australia-oceania, central-america. Name each here and in "pattern" below. One machine for each, because the whole planet does
+  # not fit on one. Together they leave no gaps: all trails of Russia are in Europe and Asia, and Antarctica has none.
   extract:
     if: ${{ !inputs.run }}
     runs-on: ubuntu-24.04
@@ -25,7 +26,7 @@ jobs:
       fail-fast: false
       max-parallel: 3 # Geofabrik gives the files for free
       matrix:
-        part: [europe, asia, north-america, africa, south-america, australia-oceania, central-america]
+        part: [europe]
     env:
       PART: ${{ matrix.part }}
     steps:
@@ -80,6 +81,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: work
+          pattern: europe # more than one: "{europe,asia}". An earlier run may have others too
           merge-multiple: true
           run-id: ${{ inputs.run || github.run_id }}
           github-token: ${{ github.token }}
@@ -97,7 +99,7 @@ jobs:
       - name: Release
         run: |
           gh release view "$RELEASE" >/dev/null 2>&1 || gh release create "$RELEASE" --title "$RELEASE" \
-            --notes "Marked trails, springs, huts, castles, viewing towers and glaciers of the world. © OpenStreetMap contributors, ODbL 1.0."
+            --notes "Marked trails, springs, huts, castles, viewing towers and glaciers. © OpenStreetMap contributors, ODbL 1.0."
           # GitHub slows down whoever sends many files at once, so a refused part waits and comes again.
           ls out/*.trails | xargs -n 40 > parts
           while read -r files; do
