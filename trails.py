@@ -246,8 +246,8 @@ def write(folder, release, routes, ways, about, counts, spots={}, listed={}):
         kinds[spot["k"]] = kinds.get(spot["k"], 0) + 1
     cover = {}
     for square, its in squares.items():
-        for _, on in its:
-            for route in on:
+        for _, crossing in its:
+            for route in crossing:
                 cover.setdefault(route, set()).add(square)
     many, path = 0, os.path.join(folder, "trails.list.xz")
     with lzma.open(path, "wt", encoding="utf-8", preset=6) as f:
@@ -354,6 +354,7 @@ def test():
         assert found[(63, 204)]["ways"][0]["i"] == 12 and (62, 202) not in found  # no trails there
         assert [p["k"] for p in found[(62, 203)]["points"]] == ["spring", "tower"] and "points" not in found[(63, 204)]
         assert dict(squares_of(os.path.join(folder, "E135_N35.trails")))[(556, 140)] == {"routes": [], "ways": [], "points": [spots["n3"]]}  # no trails, but a castle
+        assert json.load(open(os.path.join(folder, "latest.json")))["facts"] == {"d": 2, "x": 1, "o": 1}
         check(folder, {"routes": {"a": 1}}, known=())
         check(folder, {"routes": {"a": 1, "b": 9}, "points": {"spring": 9}}, known=())  # b was taken out
         for bad in (lambda: check(folder, {"routes": {"a": 2}}, known=()), lambda: check(folder, {"routes": {"a": 1}, "points": {"spring": 2}}, known=()), lambda: check(folder, {"routes": {"a": 2, "b": 9}}, known=()), lambda: check(folder)):
