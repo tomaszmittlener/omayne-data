@@ -6,11 +6,11 @@ on:
   workflow_dispatch: # on another branch: builds and uploads a release, but the app does not follow it
     inputs:
       run:
-        description: Number of an earlier run, at most 3 days old. Its trails are taken, nothing is loaded from Geofabrik.
+        description: Number of an earlier run, at most 3 days old. Its trails and points are taken, nothing is loaded from Geofabrik.
 
 permissions:
   contents: write
-  actions: read # the trails of an earlier run
+  actions: read # the files of an earlier run
 
 concurrency: trails
 
@@ -29,10 +29,12 @@ jobs:
     env:
       PART: ${{ matrix.part }}
     steps:
+      - uses: actions/checkout@v4
       - run: sudo apt-get update -q && sudo apt-get install -qy osmium-tool
 
-      - name: Only the trails
+      - name: Only the trails and the points
         run: |
+          set -o pipefail
           # The bigger disk of the two; Europe alone has 36 GB.
           room=$(df --output=avail,target / /mnt | tail -n +2 | sort -rn | head -1 | awk '{print $2}')
           work="${room%/}/work"; sudo mkdir -p "$work"; sudo chown "$USER" "$work"; cd "$work"; df -h .
@@ -40,10 +42,18 @@ jobs:
           url=$(curl -fsSIL --retry 8 --retry-delay 60 --retry-all-errors -A omayne-data -o /dev/null -w '%{url_effective}' "https://download.geofabrik.de/$PART-latest.osm.pbf")
           curl -fsSL --retry 8 --retry-delay 60 --retry-all-errors -C - -A omayne-data -O "$url"
           curl -fsSL --retry 8 --retry-delay 60 --retry-all-errors -A omayne-data "$url.md5" | md5sum -c
-          osmium tags-filter --no-progress -o routes.pbf "${url##*/}" r/route=hiking,foot,bicycle,mtb
+          trails=(r/route=hiking,foot,bicycle,mtb)
+          points=(nwr/natural=spring,glacier nwr/tourism=alpine_hut,wilderness_hut nwr/shelter_type=basic_hut nwr/historic=castle "nwr/tower:type=*observation*")
+          # The big file is read once.
+          osmium tags-filter --no-progress -o both.pbf "${url##*/}" "${trails[@]}" "${points[@]}"
           rm "${url##*/}"
+          osmium tags-filter --no-progress -o routes.pbf both.pbf "${trails[@]}"
+          osmium tags-filter --no-progress -o points.pbf both.pbf "${points[@]}"
           mkdir -p "$GITHUB_WORKSPACE/out"
           osmium add-locations-to-ways --no-progress -o "$GITHUB_WORKSPACE/out/$PART.pbf" routes.pbf
+          osmium export --no-progress --geometry-types=point,polygon --add-unique-id=type_id -f geojsonseq -o - points.pbf |
+            python3 "$GITHUB_WORKSPACE/trails.py" points > "$GITHUB_WORKSPACE/out/$PART.points"
+          wc -l "$GITHUB_WORKSPACE/out/$PART.points"
           ls -la "$GITHUB_WORKSPACE/out"
 
       - uses: actions/upload-artifact@v4
@@ -85,7 +95,7 @@ jobs:
       - name: Release
         run: |
           gh release view "$RELEASE" >/dev/null 2>&1 || gh release create "$RELEASE" --title "$RELEASE" \
-            --notes "Marked trails of the world. © OpenStreetMap contributors, ODbL 1.0."
+            --notes "Marked trails, springs, huts, castles, viewing towers and glaciers of the world. © OpenStreetMap contributors, ODbL 1.0."
           # GitHub slows down whoever sends many files at once, so a refused part waits and comes again.
           ls out/*.trails | xargs -n 40 > parts
           while read -r files; do

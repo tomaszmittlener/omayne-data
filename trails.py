@@ -1,12 +1,14 @@
-"""Marked trails out of OpenStreetMap as small files for the Omayne app. See README.md for the format.
+"""Marked trails, and points that help to find the way, out of OpenStreetMap as small files for the Omayne app. See README.md for the format.
 
-python3 trails.py build OUT RELEASE europe.pbf asia.pbf ...        writes OUT/*.trails and OUT/latest.json (needs osmium)
+osmium export -f geojsonseq ... | python3 trails.py points > europe.points
+python3 trails.py build OUT RELEASE europe.pbf asia.pbf ...        writes OUT/*.trails and OUT/latest.json (needs osmium, and europe.points beside europe.pbf)
 python3 trails.py check OUT [PREVIOUS]                             fails when the files must not be published
 python3 trails.py test
 """
 import array
 import hashlib
 import json
+import math
 import os
 import re
 import struct
@@ -56,6 +58,68 @@ def read(lines, routes, ways):
     return count
 
 
+def kind(tags):
+    """What a thing is for the app, or None. Closed and ruined huts would lead somebody into the night without a roof."""
+    if tags.get("natural") == "glacier":
+        return "glacier" if tags.get("name") else None
+    if tags.get("historic") == "castle":
+        return "castle"
+    if tags.get("access") in ("private", "no") or "yes" in (tags.get("disused"), tags.get("abandoned"), tags.get("ruins")):
+        return None
+    if tags.get("natural") == "spring":
+        return "spring"
+    if tags.get("tourism") == "alpine_hut":
+        return "hut"
+    if tags.get("tourism") == "wilderness_hut" or tags.get("shelter_type") == "basic_hut":
+        return "bivouac"
+    return "tower" if "observation" in tags.get("tower:type", "") else None
+
+
+def size(ring):
+    """Square degrees."""
+    return abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(ring, ring[1:]))) / 2
+
+
+def inside(ring):
+    """A place in the middle of an area and never beside it: half way along the longest piece of a line from west to east."""
+    lats = [p[1] for p in ring]
+    lat = (min(lats) + max(lats)) / 2
+    cuts = sorted(a[0] + (lat - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) for a, b in zip(ring, ring[1:]) if (a[1] > lat) != (b[1] > lat))
+    pieces = list(zip(cuts[::2], cuts[1::2]))
+    west, east = max(pieces, key=lambda p: p[1] - p[0]) if pieces else (ring[0][0],) * 2
+    return (west + east) / 2, lat
+
+
+def points(lines):
+    """Out of GeoJSON, one thing in each line: (id, what the app gets)."""
+    for line in lines:
+        thing = json.loads(line.strip("\x1e\n"))
+        tags, shape = thing["properties"], thing["geometry"]
+        what = kind(tags)
+        if not what:
+            continue
+        keep = {k: tags[k] for k in ("name", "ele") if tags.get(k)}
+        if what == "spring":
+            keep |= {k: tags[k] for k in ("drinking_water", "intermittent", "seasonal") if tags.get(k)}
+            if tags.get("amenity") == "drinking_water":
+                keep["drinking_water"] = "yes"
+        if "name" in keep and not re.search(r"[A-Za-z\u00c0-\u024f]", keep["name"]):
+            latin = tags.get("name:en") or tags.get("int_name") or tags.get("name:latin")
+            if latin:
+                keep["latin"] = latin
+        if tags.get("wikidata") or tags.get("wikipedia"):
+            keep["known"] = "yes"
+        if shape["type"] == "Point":
+            lon, lat = shape["coordinates"]
+        else:
+            areas = [shape["coordinates"]] if shape["type"] == "Polygon" else shape["coordinates"]
+            rings = [area[0] for area in areas]
+            lon, lat = inside(max(rings, key=size))
+            if what == "glacier":
+                keep["ha"] = str(round(sum(map(size, rings)) * math.cos(math.radians(lat)) * 111.195 ** 2 * 100))
+        yield str(thing["id"]), {"k": what, "l": [round(lon * 100_000), round(lat * 100_000)], "t": keep}
+
+
 def touched(points):
     """Squares that a line goes through, or a little more: those around each of its pieces."""
     side = round(SIDE * 100_000)
@@ -75,7 +139,7 @@ def name(x, y):
     return f"{part(x, 'E', 'W')}_{part(y, 'N', 'S')}"
 
 
-def pack(square, routes, ways):
+def pack(square, routes, ways, spots=()):
     """One square: raw deflate of JSON. `l` is longitude, latitude in 1/100000 of a degree, then the steps to the next points."""
     used = sorted({r for _, on in square for r in on})
     place = {r: i for i, r in enumerate(used)}
@@ -84,12 +148,14 @@ def pack(square, routes, ways):
         p = ways[way]
         line = list(p[:2]) + [p[i] - p[i - 2] for i in range(2, len(p))]
         out["ways"].append({"i": way, "r": sorted(place[r] for r in on), "l": line})
+    if spots:
+        out["points"] = spots
     raw = json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode()
     squeeze = zlib.compressobj(9, zlib.DEFLATED, -15)
     return squeeze.compress(raw) + squeeze.flush()
 
 
-def write(folder, release, routes, ways, counts):
+def write(folder, release, routes, ways, counts, spots={}):
     on = {}
     for route, (_, members) in routes.items():
         for way in members:
@@ -101,22 +167,26 @@ def write(folder, release, routes, ways, counts):
     for way, its in on.items():
         for square in touched(ways[way]):
             squares.setdefault(square, []).append((way, its))
+    near, kinds, side = {}, {}, round(SIDE * 100_000)
+    for _, spot in sorted(spots.items()):
+        near.setdefault((spot["l"][0] // side, spot["l"][1] // side), []).append(spot)
+        kinds[spot["k"]] = kinds.get(spot["k"], 0) + 1
     files = {}
-    for square in sorted(squares):
+    for square in sorted(squares.keys() | near.keys()):
         files.setdefault(name(*square), []).append(square)
     index = {}
     for file, its in files.items():
         at = len(MAGIC) + 4 + ENTRY.size * len(its)
         head, body = MAGIC + struct.pack("<I", len(its)), []
         for square in its:
-            data = pack(squares[square], routes, ways)
+            data = pack(squares.get(square, []), routes, ways, near.get(square, ()))
             head += ENTRY.pack(*square, at, len(data), hashlib.sha256(data).digest())
             body.append(data)
             at += len(data)
         with open(os.path.join(folder, file + ".trails"), "wb") as f:
             f.write(head + b"".join(body))
         index[file] = {"size": at, "header": hashlib.sha256(head).hexdigest()}
-    latest = {"release": release, "base": BASE + release + "/", "routes": counts, "files": index}
+    latest = {"release": release, "base": BASE + release + "/", "routes": counts, "points": kinds, "files": index}
     with open(os.path.join(folder, "latest.json"), "w") as f:
         json.dump(latest, f, separators=(",", ":"))
 
@@ -134,19 +204,22 @@ def squares_of(path):
 
 def check(folder, previous=None, known=KNOWN):
     latest = json.load(open(os.path.join(folder, "latest.json")))
-    painted = {}
+    painted, spots = {}, {}
     for file, about in latest["files"].items():
         path = os.path.join(folder, file + ".trails")
         assert os.path.getsize(path) == about["size"], file
         for square, content in squares_of(path):
             painted[square] = sum("osmc:symbol" in r["tags"] for r in content["routes"])
+            spots[square] = len(content.get("points", ()))
     for square in known:
         assert painted.get(square, 0) >= 10, f"only {painted.get(square, 0)} painted trails in {square}"
+        assert spots[square] >= 10, f"only {spots[square]} points in {square}"
     assert len(latest["files"]) <= 1000, "more files than a release of GitHub can hold"
-    for part, count in (previous or {}).get("routes", {}).items():
-        now = latest["routes"].get(part, 0)
-        assert now >= count * 0.95, f"{part}: {now} trails, {count} before"
-    print(f"{len(painted)} squares, {len(latest['files'])} files, {sum(f['size'] for f in latest['files'].values()) / 1e6:.1f} MB, {latest['routes']}")
+    for what in ("routes", "points"):
+        for part, count in (previous or {}).get(what, {}).items():
+            now = latest[what].get(part, 0)
+            assert now >= count * 0.95, f"{part}: {now} {what}, {count} before"
+    print(f"{len(painted)} squares, {len(latest['files'])} files, {sum(f['size'] for f in latest['files'].values()) / 1e6:.1f} MB, {latest['routes']}, {latest['points']}")
 
 
 def test():
@@ -159,14 +232,27 @@ def test():
     assert (read(one, routes, ways), read(two, routes, ways)) == (1, 1)
     assert set(ways) == {10, 12} and routes[1] == ({"route": "hiking", "name": "Główny Szlak", "osmc:symbol": "red:white:red_bar"}, [10, 11, 12])
     assert (name(62, 203), name(-1, -1), name(-20, 0)) == ("E15_N50", "W5_S5", "W5_N0")
+    def thing(i, shape, **tags):
+        return "\x1e" + json.dumps({"id": i, "properties": tags, "geometry": {"type": "Polygon" if isinstance(shape[0], list) else "Point", "coordinates": shape}}) + "\n"
+    # A glacier like a horseshoe: its middle is on the rock between the arms.
+    horseshoe = [[[10, 46], [10.03, 46], [10.03, 46.03], [10.02, 46.03], [10.02, 46.01], [10.005, 46.01], [10.005, 46.03], [10, 46.03], [10, 46]]]
+    found = dict(points([thing("n1", [15.6, 50.8], natural="spring", amenity="drinking_water", note="x"), thing("n2", [15.6, 50.8], tourism="alpine_hut", access="private"),
+                         thing("n3", [139.0, 35.2], historic="castle", name="小田原城", wikidata="Q1", **{"name:en": "Odawara Castle"}), thing("a4", horseshoe, natural="glacier", name="Ferner"),
+                         thing("a5", horseshoe, natural="glacier"), thing("n6", [15.6, 50.8], **{"tower:type": "observation;communication"}), thing("n7", [1, 1], man_made="tower")]))
+    assert found["n1"] == {"k": "spring", "l": [1560000, 5080000], "t": {"drinking_water": "yes"}} and set(found) == {"n1", "n3", "a4", "n6"}
+    assert found["n3"]["t"] == {"name": "小田原城", "latin": "Odawara Castle", "known": "yes"} and found["n6"]["k"] == "tower"
+    assert found["a4"]["l"] == [1002500, 4601500] and 500 < int(found["a4"]["t"]["ha"]) < 700, found["a4"]
+    spots = found
     with tempfile.TemporaryDirectory() as folder:
-        write(folder, "data-1", routes, ways, {"a": 1})
+        write(folder, "data-1", routes, ways, {"a": 1}, spots)
         found = dict(squares_of(os.path.join(folder, "E15_N50.trails")))
         assert [w["i"] for w in found[(62, 203)]["ways"]] == [10] and [w["i"] for w in found[(63, 203)]["ways"]] == [10, 12]
         assert found[(63, 203)]["ways"][0] == {"i": 10, "r": [0], "l": [1560000, 5080000, 10000, 0, 10000, 0]}
         assert found[(63, 204)]["ways"][0]["i"] == 12 and (62, 202) not in found  # no trails there
+        assert [p["k"] for p in found[(62, 203)]["points"]] == ["spring", "tower"] and "points" not in found[(63, 204)]
+        assert dict(squares_of(os.path.join(folder, "E135_N35.trails")))[(556, 140)] == {"routes": [], "ways": [], "points": [spots["n3"]]}  # no trails, but a castle
         check(folder, {"routes": {"a": 1}}, known=())
-        for bad in (lambda: check(folder, {"routes": {"a": 2}}, known=()), lambda: check(folder)):
+        for bad in (lambda: check(folder, {"routes": {"a": 2}}, known=()), lambda: check(folder, {"points": {"spring": 2}}, known=()), lambda: check(folder)):
             try:
                 bad()
             except AssertionError:
@@ -178,13 +264,18 @@ def test():
 if __name__ == "__main__":
     command, *args = sys.argv[1:]
     if command == "build":
-        routes, ways, counts = {}, {}, {}
+        routes, ways, counts, spots = {}, {}, {}, {}
         for path in args[2:]:
             opl = subprocess.Popen(["osmium", "cat", "--no-progress", "-f", "opl,locations_on_ways=true", "-o", "-", path], stdout=subprocess.PIPE, encoding="utf-8")
             counts[os.path.basename(path).removesuffix(".pbf")] = read(opl.stdout, routes, ways)
             assert opl.wait() == 0, path
-            print(path, len(routes), "routes", len(ways), "ways", flush=True)
-        write(args[0], args[1], routes, ways, counts)
+            with open(path.removesuffix(".pbf") + ".points") as f:
+                spots.update(json.loads(line) for line in f)
+            print(path, len(routes), "routes", len(ways), "ways", len(spots), "points", flush=True)
+        write(args[0], args[1], routes, ways, counts, spots)
+    elif command == "points":
+        for point in points(sys.stdin):
+            print(json.dumps(point, ensure_ascii=False, separators=(",", ":")))
     elif command == "check":
         check(args[0], json.load(open(args[1])) if len(args) > 1 and os.path.exists(args[1]) else None)
     else:
