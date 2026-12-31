@@ -180,7 +180,7 @@ if __name__ == "__main__":
     if command == "build":
         routes, ways, counts = {}, {}, {}
         for path in args[2:]:
-            opl = subprocess.Popen(["osmium", "cat", "--no-progress", "-f", "opl", "-o", "-", path], stdout=subprocess.PIPE, encoding="utf-8")
+            opl = subprocess.Popen(["osmium", "cat", "--no-progress", "-f", "opl,locations_on_ways=true", "-o", "-", path], stdout=subprocess.PIPE, encoding="utf-8")
             counts[os.path.basename(path).removesuffix(".pbf")] = read(opl.stdout, routes, ways)
             assert opl.wait() == 0, path
             print(path, len(routes), "routes", len(ways), "ways", flush=True)
