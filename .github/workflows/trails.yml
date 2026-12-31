@@ -47,16 +47,21 @@ jobs:
           echo "$sum  ${url##*/}" | md5sum -c
           trails=(r/route=hiking,foot,bicycle,mtb w/highway=via_ferrata)
           points=(nwr/natural=spring,glacier nwr/tourism=alpine_hut,wilderness_hut nwr/shelter_type=basic_hut nwr/historic=castle "nwr/tower:type=*observation*")
+          places=(nwr/shop=supermarket,convenience,general,bakery,greengrocer,bicycle nwr/amenity=drinking_water,water_point,fountain,shelter,bicycle_repair_station
+            nwr/man_made=water_tap,water_well nwr/natural=spring nwr/tourism=camp_site,caravan_site,alpine_hut,wilderness_hut,hostel,guest_house,hotel,motel,chalet n/highway=bus_stop)
           # The big file is read once.
-          osmium tags-filter --no-progress -o both.pbf "${url##*/}" "${trails[@]}" "${points[@]}"
+          osmium tags-filter --no-progress -o both.pbf "${url##*/}" "${trails[@]}" "${points[@]}" "${places[@]}"
           rm "${url##*/}"
           osmium tags-filter --no-progress -o routes.pbf both.pbf "${trails[@]}"
           osmium tags-filter --no-progress -o points.pbf both.pbf "${points[@]}"
+          osmium tags-filter --no-progress -o places.pbf both.pbf "${places[@]}"
           mkdir -p "$GITHUB_WORKSPACE/out"
           osmium add-locations-to-ways --no-progress -o "$GITHUB_WORKSPACE/out/$PART.pbf" routes.pbf
           osmium export --no-progress --geometry-types=point,polygon --add-unique-id=type_id -f geojsonseq -o - points.pbf |
             python3 "$GITHUB_WORKSPACE/trails.py" points > "$GITHUB_WORKSPACE/out/$PART.points"
-          wc -l "$GITHUB_WORKSPACE/out/$PART.points"
+          osmium export --no-progress --geometry-types=point,polygon --add-unique-id=type_id -f geojsonseq -o - places.pbf |
+            python3 "$GITHUB_WORKSPACE/places.py" read > "$GITHUB_WORKSPACE/out/$PART.places"
+          wc -l "$GITHUB_WORKSPACE/out/$PART.points" "$GITHUB_WORKSPACE/out/$PART.places"
           ls -la "$GITHUB_WORKSPACE/out"
 
       - uses: actions/upload-artifact@v4
@@ -76,7 +81,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - run: python3 trails.py test
+      - run: python3 trails.py test && python3 places.py test
       - run: sudo apt-get update -q && sudo apt-get install -qy osmium-tool
       - uses: actions/download-artifact@v4
         with:
@@ -93,15 +98,16 @@ jobs:
           mkdir out
           python3 trails.py build out "$RELEASE" work/*.pbf
           python3 trails.py check out v1/latest.json
+          python3 places.py check out places/v1/latest.json
           ls -laS out | head
 
       # The app follows v1/latest.json, so nothing changes for it before the last step.
       - name: Release
         run: |
           gh release view "$RELEASE" >/dev/null 2>&1 || gh release create "$RELEASE" --title "$RELEASE" \
-            --notes "Marked trails, springs, huts, castles, viewing towers and glaciers. © OpenStreetMap contributors, ODbL 1.0."
+            --notes "Marked trails, springs, huts, castles, viewing towers and glaciers (.trails); water, shops, beds, shelters, bike repair and starts of trails (.places). © OpenStreetMap contributors, ODbL 1.0."
           # GitHub slows down whoever sends many files at once, so a refused part waits and comes again.
-          ls out/*.trails out/trails.list.xz | xargs -n 40 > parts
+          ls out/*.trails out/*.places out/trails.list.xz | xargs -n 40 > parts
           while read -r files; do
             for wait in 60 300 900 1800 0; do
               gh release upload "$RELEASE" $files --clobber < /dev/null && break
@@ -111,17 +117,17 @@ jobs:
           done < parts
           # What everybody can load now, not what was sent.
           mkdir up && cd up
-          ls ../out | grep -E 'trails$|xz$' | sed "s|.*|https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE/&|" |
+          ls ../out | grep -E 'trails$|places$|xz$' | sed "s|.*|https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE/&|" |
             xargs -P 8 -n 20 curl -fsSL --retry 5 --retry-delay 20 --retry-all-errors --remote-name-all
-          cp ../out/latest.json . && cd .. && python3 trails.py check up v1/latest.json
+          cp ../out/latest.json ../out/places.json . && cd .. && python3 trails.py check up v1/latest.json && python3 places.py check up places/v1/latest.json
 
       - name: Make it current
         if: github.ref == 'refs/heads/main'
         run: |
-          mkdir -p v1 && cp out/latest.json v1/latest.json
+          mkdir -p v1 places/v1 && cp out/latest.json v1/latest.json && cp out/places.json places/v1/latest.json
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add v1/latest.json
+          git add v1/latest.json places/v1/latest.json
           git diff --cached --quiet || git commit -qm "data: $RELEASE"
           git pull -q --rebase && git push
           gh release list --limit 100 --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[].tagName' | grep '^data-' | tail -n +4 |

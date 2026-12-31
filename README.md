@@ -19,6 +19,8 @@ towers, glaciers with a name).
 
 [`heat/`](heat/README.md) is a thing of its own: where people walk, ride and drive, with its own releases, index and licence.
 
+[`places/`](places/README.md) comes out of the same job and release: water, shops, beds, shelters, bike repair, and where trails start.
+
 [`names/`](names/README.md) is another one: names of places for the search, with its own releases and index.
 
 `trails.py` makes the files, `.github/workflows/trails.yml` runs it once a month with the continents of [Geofabrik](https://download.geofabrik.de).

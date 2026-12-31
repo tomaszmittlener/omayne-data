@@ -1,7 +1,7 @@
 """Marked trails, and points that help to find the way, out of OpenStreetMap as small files for the Omayne app. See README.md for the format.
 
 osmium export -f geojsonseq ... | python3 trails.py points > europe.points
-python3 trails.py build OUT RELEASE europe.pbf asia.pbf ...        writes OUT/*.trails and OUT/latest.json (needs osmium, and europe.points beside europe.pbf)
+python3 trails.py build OUT RELEASE europe.pbf asia.pbf ...        writes OUT/*.trails, OUT/latest.json, OUT/*.places and OUT/places.json (needs osmium, and europe.points and europe.places beside europe.pbf)
 python3 trails.py check OUT [PREVIOUS]                             fails when the files must not be published
 python3 trails.py test
 """
@@ -187,9 +187,32 @@ def pack(square, routes, ways, about, spots=()):
         out["ways"].append({"i": way, "r": sorted(place[r] for r in on), "l": line} | about.get(way, {}))
     if spots:
         out["points"] = spots
-    raw = json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode()
+    return pack_json(out)
+
+
+def pack_json(content):
+    raw = json.dumps(content, ensure_ascii=False, separators=(",", ":")).encode()
     squeeze = zlib.compressobj(9, zlib.DEFLATED, -15)
     return squeeze.compress(raw) + squeeze.flush()
+
+
+def files_of(folder, kind, magic, squares):
+    """Writes the packed squares into files of 5 degrees, and says what `latest.json` has to know about them. Empties `squares`."""
+    files, index = {}, {}
+    for square in sorted(squares):
+        files.setdefault(name(*square), []).append(square)
+    for file, its in files.items():
+        at = len(magic) + 4 + ENTRY.size * len(its)
+        head, body = magic + struct.pack("<I", len(its)), []
+        for square in its:
+            data = squares.pop(square)
+            head += ENTRY.pack(*square, at, len(data), hashlib.sha256(data).digest())
+            body.append(data)
+            at += len(data)
+        with open(os.path.join(folder, f"{file}.{kind}"), "wb") as f:
+            f.write(head + b"".join(body))
+        index[file] = {"size": at, "header": hashlib.sha256(head).hexdigest()}
+    return index
 
 
 def metres(points):
@@ -256,31 +279,17 @@ def write(folder, release, routes, ways, about, counts, spots={}, listed={}):
             many += 1
     with open(path, "rb") as f:
         about_list = {"trails": many, "size": os.path.getsize(path), "sha256": hashlib.sha256(f.read()).hexdigest()}
-    files = {}
-    for square in sorted(squares.keys() | near.keys()):
-        files.setdefault(name(*square), []).append(square)
-    index = {}
-    for file, its in files.items():
-        at = len(MAGIC) + 4 + ENTRY.size * len(its)
-        head, body = MAGIC + struct.pack("<I", len(its)), []
-        for square in its:
-            data = pack(squares.get(square, []), routes, ways, about, near.get(square, ()))
-            head += ENTRY.pack(*square, at, len(data), hashlib.sha256(data).digest())
-            body.append(data)
-            at += len(data)
-        with open(os.path.join(folder, file + ".trails"), "wb") as f:
-            f.write(head + b"".join(body))
-        index[file] = {"size": at, "header": hashlib.sha256(head).hexdigest()}
+    index = files_of(folder, "trails", MAGIC, {square: pack(squares.get(square, []), routes, ways, about, near.get(square, ())) for square in squares.keys() | near.keys()})
     told = {what: sum(what in about[way] and (what != "d" or about[way]["d"] > 3) for way in on if way in about) for what in "dxo"}
     latest = {"release": release, "base": BASE + release + "/", "routes": counts, "points": kinds, "facts": told, "list": about_list, "files": index}
     with open(os.path.join(folder, "latest.json"), "w") as f:
         json.dump(latest, f, separators=(",", ":"))
 
 
-def squares_of(path):
+def squares_of(path, magic=MAGIC):
     with open(path, "rb") as f:
         data = f.read()
-    assert data[:4] == MAGIC
+    assert data[:4] == magic
     for i in range(struct.unpack_from("<I", data, 4)[0]):
         x, y, at, length, digest = ENTRY.unpack_from(data, 8 + i * ENTRY.size)
         part = data[at:at + length]
@@ -369,15 +378,19 @@ def test():
 if __name__ == "__main__":
     command, *args = sys.argv[1:]
     if command == "build":
-        routes, ways, about, counts, spots, listed = {}, {}, {}, {}, {}, {}
+        import places
+        routes, ways, about, counts, spots, listed, found = {}, {}, {}, {}, {}, {}, []
         for path in args[2:]:
             opl = subprocess.Popen(["osmium", "cat", "--no-progress", "-f", "opl,locations_on_ways=true", "-o", "-", path], stdout=subprocess.PIPE, encoding="utf-8")
             counts[os.path.basename(path).removesuffix(".pbf")] = read(opl.stdout, routes, ways, about, listed)
             assert opl.wait() == 0, path
             with open(path.removesuffix(".pbf") + ".points") as f:
                 spots.update(json.loads(line) for line in f)
+            with open(path.removesuffix(".pbf") + ".places") as f:
+                found += map(json.loads, f)
             print(path, len(routes), "routes", len(ways), "ways", len(spots), "points", flush=True)
         write(args[0], args[1], routes, ways, about, counts, spots, listed)
+        places.write(args[0], args[1], found, listed, ways)
     elif command == "points":
         for point in points(sys.stdin):
             print(json.dumps(point, ensure_ascii=False, separators=(",", ":")))
