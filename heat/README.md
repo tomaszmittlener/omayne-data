@@ -11,7 +11,7 @@ files stay the same for the app. The new dump is much bigger (its author expects
 current release (`heat-...`); `report.json` in the release has the kilometres of each mode and of all that was thrown out.
 
 The first run (2026-12-31): 235,483 traces in 15 minutes on a GitHub machine, 138,413 of them used, 16 GB of loose cells on the disk, 68 MB of files.
-Used kilometres: car 61 %, bicycle 19 %, unknown 12 %, foot 7 %. Where the words of a trace name a mode, the speed alone says the same for 95 % of the
+Used kilometres: car 61 %, bicycle 19 %, unknown 12 %, foot 7.5 %. Where the words of a trace name a mode, the speed alone says the same for 94 % of the
 kilometres by car and 79 % by bicycle; on foot 60 %, because drives to the trailhead are in those traces.
 
 ## What is counted
