@@ -18,6 +18,8 @@ towers, glaciers with a name).
 
 [`heat/`](heat/README.md) is a thing of its own: where people walk, ride and drive, with its own releases, index and licence.
 
+[`names/`](names/README.md) is another one: names of places for the search, with its own releases and index.
+
 `trails.py` makes the files, `.github/workflows/trails.yml` runs it once a month with the continents of [Geofabrik](https://download.geofabrik.de).
 
 ## Format 1
@@ -34,6 +36,16 @@ Numbers are little-endian.
 The JSON of a square: `routes` with `id` and the raw `tags` (`route`, `name`, `ref`, `network`, `colour`, `osmc:symbol`), and `ways` with `i` (id), `r` (places
 in the list of routes) and `l` (longitude, latitude in 1/100000 of a degree, then the steps to each next point). A way that leaves the square is
 in it as a whole, and in the next square again.
+
+A way may have three more keys, each only where OpenStreetMap says something. No key means "not known", never "easy":
+
+| Key | What | Tags |
+|---|---|---|
+| `d` | difficulty: 1 to 6 for T1 to T6 of the Swiss Alpine Club, 7 for a via ferrata | `sac_scale`, `highway=via_ferrata` |
+| `x` | 1: chains, ropes, rungs or ladders | `safety_rope`, `rungs`, `ladder`, `assisted_trail`, `highway=ladder` |
+| `o` | walkers may go only along the line (1) or only against it (-1) | `oneway:foot`; `oneway` of paths that are not for bicycles |
+
+A via ferrata that is on no marked trail is there too, with an empty `r`.
 
 `points`, left out when there are none, with `k` (kind), `l` (longitude, latitude) and `t` (some raw tags):
 

@@ -1,0 +1,103 @@
+name: Names
+
+on:
+  workflow_dispatch: # by hand while the app is being built. On another branch it uploads nothing: the file is in the run
+    inputs:
+      source:
+        description: One or more files of OpenStreetMap (NAME-latest.osm.pbf, with an .md5 beside each), with a space between them
+        # The mirror of a university, where Geofabrik sends everybody for this file. Geofabrik itself often refuses the machines of GitHub.
+        default: https://ftp.gwdg.de/pub/misc/openstreetmap/download.geofabrik.de/europe-latest.osm.pbf
+
+permissions:
+  contents: write
+
+concurrency: names
+
+jobs:
+  names:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE: ${{ inputs.source }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -qy osmium-tool icu-devtools
+      - run: |
+          python3 names.py test
+          python3 -c "import names; found = names.latin({'Мальовица', 'Όλυμπος'}); print(found); assert found['Мальовица'] == 'Malʹovica' and len(found) == 2"
+
+      - name: Only the names and the borders
+        run: |
+          set -o pipefail
+          # The bigger disk of the two; Europe alone has 36 GB.
+          room=$(df --output=avail,target / /mnt | tail -n +2 | sort -rn | head -1 | awk '{print $2}')
+          work="${room%/}/work"; sudo mkdir -p "$work"; sudo chown "$USER" "$work"; echo "WORK=$work" >> "$GITHUB_ENV"; mkdir -p "$work/parts"; cd "$work"; df -h .
+          places=(nwr/place=country,city,town,village nwr/natural=peak,volcano,saddle,mountain_range,glacier,spring nwr/mountain_pass=yes
+            nwr/tourism=alpine_hut,wilderness_hut,camp_site nwr/shelter_type=basic_hut nwr/historic=castle nwr/boundary=national_park "nwr/tower:type=*observation*")
+          borders=(r/admin_level=2)
+          for url in $SOURCE; do
+            part=$(basename "$url" -latest.osm.pbf)
+            # "latest" may lead to a file with a date, and every night to another one, also in the middle of a download.
+            url=$(curl -fsSIL --retry 8 --retry-delay 60 --retry-all-errors -A omayne-data -o /dev/null -w '%{url_effective}' "$url")
+            curl -fsSL --retry 8 --retry-delay 60 --retry-all-errors -C - -A omayne-data -o all.pbf "$url"
+            sum=$(curl -fsSL --retry 8 --retry-delay 60 --retry-all-errors -A omayne-data "$url.md5" | cut -d ' ' -f 1)
+            echo "$sum  all.pbf" | md5sum -c
+            # The big file is read once.
+            osmium tags-filter --no-progress -o both.pbf all.pbf "${places[@]}" "${borders[@]}"
+            rm all.pbf
+            osmium tags-filter --no-progress -o places.pbf both.pbf "${places[@]}"
+            osmium tags-filter --no-progress -o borders.pbf both.pbf "${borders[@]}"
+            osmium export --no-progress --geometry-types=point,linestring,polygon --add-unique-id=type_id -f geojsonseq -o - places.pbf |
+              python3 "$GITHUB_WORKSPACE/names.py" places > "parts/$part.places"
+            osmium add-locations-to-ways --no-progress -f opl,locations_on_ways=true -o - borders.pbf |
+              python3 "$GITHUB_WORKSPACE/names.py" borders > "parts/$part.borders"
+            rm both.pbf places.pbf borders.pbf
+          done
+          wc -l parts/*
+
+      # A change of names.py needs no second load of the big file.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: parts
+          path: ${{ env.WORK }}/parts
+          retention-days: 7
+
+      - name: File
+        run: |
+          RELEASE="names-$(date -u +%Y%m%d)-${{ github.run_number }}"
+          echo "RELEASE=$RELEASE" >> "$GITHUB_ENV"
+          mkdir out
+          time python3 names.py build out "$RELEASE" $(ls "$WORK"/parts/*.places | sed 's/.places$//')
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: names
+          path: out
+          retention-days: 7
+          compression-level: 0
+
+      - run: python3 names.py check out names/v1/latest.json
+
+      # The app follows names/v1/latest.json, so nothing changes for it before the last step.
+      - name: Release
+        if: github.ref == 'refs/heads/main'
+        run: |
+          gh release create "$RELEASE" out/names.db.xz --title "$RELEASE" --latest=false \
+            --notes "Names of places for the search. © OpenStreetMap contributors, ODbL 1.0. Not a part of the trails (data-...) or of the heatmap (heat-...)."
+          # What everybody can load now, not what was sent.
+          mkdir up
+          curl -fsSL --retry 5 --retry-delay 20 --retry-all-errors -o up/names.db.xz "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE/names.db.xz"
+          cp out/latest.json up/ && python3 names.py check up names/v1/latest.json
+
+      - name: Make it current
+        if: github.ref == 'refs/heads/main'
+        run: |
+          mkdir -p names/v1 && cp out/latest.json names/v1/latest.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add names/v1/latest.json
+          git commit -qm "names: $RELEASE"
+          git pull -q --rebase && git push
+          gh release list --limit 100 --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[].tagName' | grep '^names-' | tail -n +3 |
+            while read -r old; do gh release delete "$old" --yes --cleanup-tag; done
