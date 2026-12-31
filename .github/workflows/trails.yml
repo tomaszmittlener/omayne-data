@@ -41,7 +41,9 @@ jobs:
           # "latest" leads to a file with a date. Every night it leads to another one, also in the middle of a download.
           url=$(curl -fsSIL --retry 8 --retry-delay 60 --retry-all-errors -A omayne-data -o /dev/null -w '%{url_effective}' "https://download.geofabrik.de/$PART-latest.osm.pbf")
           curl -fsSL --retry 8 --retry-delay 60 --retry-all-errors -C - -A omayne-data -O "$url"
-          curl -fsSL --retry 8 --retry-delay 60 --retry-all-errors -A omayne-data "$url.md5" | md5sum -c
+          # Only the sum: on a mirror the file is called "latest", and its list names the one with the date.
+          sum=$(curl -fsSL --retry 8 --retry-delay 60 --retry-all-errors -A omayne-data "$url.md5" | cut -d ' ' -f 1)
+          echo "$sum  ${url##*/}" | md5sum -c
           trails=(r/route=hiking,foot,bicycle,mtb)
           points=(nwr/natural=spring,glacier nwr/tourism=alpine_hut,wilderness_hut nwr/shelter_type=basic_hut nwr/historic=castle "nwr/tower:type=*observation*")
           # The big file is read once.
