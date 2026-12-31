@@ -15,8 +15,8 @@ permissions:
 concurrency: trails
 
 jobs:
-  # One machine for each continent, because the whole planet does not fit on one. Together they leave no gaps;
-  # Antarctica has no trails.
+  # One machine for each continent, because the whole planet does not fit on one. Together they leave no gaps:
+  # all trails of Russia are in Europe and Asia (counted on 2026-12-31), and Antarctica has none.
   extract:
     if: ${{ !inputs.run }}
     runs-on: ubuntu-24.04
@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       max-parallel: 3 # Geofabrik gives the files for free
       matrix:
-        part: [europe, asia, north-america, africa, south-america, russia, australia-oceania, central-america]
+        part: [europe, asia, north-america, africa, south-america, australia-oceania, central-america]
     env:
       PART: ${{ matrix.part }}
     steps:
