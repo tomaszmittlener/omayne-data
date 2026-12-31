@@ -2,7 +2,7 @@
 
 osmium export -f geojsonseq ... | python3 names.py places > europe.places
 osmium cat -f opl,locations_on_ways=true ... | python3 names.py borders > europe.borders
-python3 names.py build OUT RELEASE PART...        reads PART.places and PART.borders, writes OUT/names.db.xz and OUT/latest.json (needs uconv)
+python3 names.py build OUT RELEASE TRAILS PART... reads PART.places, PART.borders and the list of trails (trails.list.xz), writes OUT/names.db.xz and OUT/latest.json (needs uconv)
 python3 names.py check OUT [PREVIOUS]             fails when the file must not be published
 python3 names.py test
 """
@@ -13,6 +13,7 @@ import math
 import os
 import re
 import sqlite3
+import struct
 import subprocess
 import sys
 import unicodedata
@@ -24,12 +25,15 @@ LANGUAGES = ("en", "pl", "de", "fr", "es", "it", "cs")
 # How much a kind matters, 0 to 100. The rows lie in this order, so the first ones that match are the best ones.
 WEIGHT = {"country": 100, "city": 75, "town": 60, "park": 58, "range": 58, "hut": 55, "bivouac": 45, "pass": 42, "glacier": 40, "peak": 38, "castle": 36,
           "village": 34, "tower": 30, "camp": 28, "spring": 12}
+# Trails: by how far they are known, from the whole continent to one village.
+NETWORK = {"i": 62, "n": 56, "r": 44}
 SAME = {"bivouac": "hut", "village": "town", "city": "town"}  # drawn twice, as this and as that
 LETTERS = str.maketrans({"ł": "l", "ø": "o", "đ": "d", "ß": "ss", "æ": "ae", "œ": "oe", "ı": "i", "ð": "d", "þ": "th", "_": " "})
 LATIN = re.compile("[A-Za-z\u00c0-\u024f]")
 IDEOGRAPHS = re.compile("[\u3040-\u30ff\u3400-\u9fff]")  # a program would read Japanese names in Chinese
 # What somebody could look for on the first day.
-KNOWN = (("murowaniec", "hut", 49.24, 20.0), ("wisla", "town", 49.65, 18.86), ("refuge du gouter", "hut", 45.85, 6.83), ("wien", "city", 48.21, 16.37))
+KNOWN = (("murowaniec", "hut", 49.24, 20.0), ("wisla", "town", 49.65, 18.86), ("refuge du gouter", "hut", 45.85, 6.83), ("wien", "city", 48.21, 16.37),
+         ("szlak brdy", "trail", 53.7, 17.8))
 
 
 def fold(text):
@@ -53,6 +57,23 @@ def kind(tags):
     if tags.get("tourism") == "camp_site" and tags.get("access") not in ("private", "no"):
         return "camp"
     return trails.kind(tags)
+
+
+def trail(line):
+    """One of the list that trails.py makes, as a place: somewhere in its middle, and what the app needs to draw it."""
+    thing = json.loads(line)
+    tags, long = thing["t"], thing["m"]
+    ref, name = tags.get("ref", "").strip(), (tags.get("name") or tags.get("ref")).strip()
+    if not fold(name):
+        return None
+    others = [[language, tags["name:" + language].strip()] for language in LANGUAGES if tags.get("name:" + language, "").strip()]
+    others += [["", part.strip()] for key in ("ref", "int_name", "alt_name", "short_name", "official_name", "loc_name") for part in tags.get(key, "").split(";") if part.strip()]
+    network = tags.get("network", "")
+    weight = NETWORK.get(network[0], 24) if network in ("iwn", "nwn", "rwn", "icn", "ncn", "rcn") else 24
+    return {"k": "trail", "x": thing["x"], "y": thing["y"], "w": weight + min(9, int(3 * math.log10(long / 1000))) + (4 if tags.get("known") else 0), "n": name, "o": others, "e": 0,
+            "trail": (json.dumps({k: tags[k] for k in ("route", "ref", "network", "colour", "osmc:symbol") if tags.get(k)}, ensure_ascii=False, separators=(",", ":")), long,
+                      " ".join(map(str, thing["r"])), b"".join(struct.pack("<hh", *square) for square in thing["q"])),
+            "cells": sorted({(x // 4, y // 4) for x, y in thing["q"]})}
 
 
 def number(text):
@@ -152,9 +173,9 @@ def around(place, grid, side):
     return [other for i in (-1, 0, 1) for j in (-1, 0, 1) for other in grid.get((x + i, y + j), ())]
 
 
-def cell(place):
-    """The square degree, as a word of the index."""
-    return f"_{place['x'] // 100_000 + 180}_{place['y'] // 100_000 + 90}"
+def cells(place):
+    """The square degrees, as words of the index. A trail goes through many."""
+    return [f"_{x + 180}_{y + 90}" for x, y in place.get("cells") or [(place["x"] // 100_000, place["y"] // 100_000)]]
 
 
 def write(path, rows, edges, spell):
@@ -164,7 +185,7 @@ def write(path, rows, edges, spell):
     for place in rows:
         key = (fold(place["n"]), SAME.get(place["k"], place["k"]))
         # 5 km between places where people live: the area of a village has its middle elsewhere than its sign.
-        if place["k"] != "country" and any(metres(place, other) < (5000 if key[1] == "town" else 1500) for other in same.get(key, ())):
+        if place["k"] not in ("country", "trail") and any(metres(place, other) < (5000 if key[1] == "town" else 1500) for other in same.get(key, ())):
             continue
         same.setdefault(key, []).append(place)
         kept.append(place)
@@ -181,6 +202,7 @@ def write(path, rows, edges, spell):
         CREATE TABLE place(id INTEGER PRIMARY KEY, kind TEXT, x INT, y INT, weight INT, height INT, country TEXT, town INT, name TEXT, others TEXT);
         CREATE VIRTUAL TABLE word USING fts5(t, content='', detail=none, columnsize=0, tokenize="unicode61 remove_diacritics 0 tokenchars '_'");
         CREATE TABLE words(list BLOB);
+        CREATE TABLE trail(id INTEGER PRIMARY KEY, tags TEXT, length INT, routes TEXT, squares BLOB);
     """)
     counts, vocabulary = {}, set()
     for place in kept:
@@ -196,7 +218,9 @@ def write(path, rows, edges, spell):
             min(near, key=lambda t: metres(place, t))["id"] if near else None, name, "\n".join(f"{language}\t{other}" for language, other in others) or None))
         words = {w for n in [name] + [o for _, o in others] for w in fold(n).split()}
         vocabulary |= words
-        db.execute("INSERT INTO word(rowid, t) VALUES(?,?)", (place["id"], " ".join(sorted(words) + ["_" + place["k"], cell(place)])))
+        db.execute("INSERT INTO word(rowid, t) VALUES(?,?)", (place["id"], " ".join(sorted(words) + ["_" + place["k"]] + cells(place))))
+        if "trail" in place:
+            db.execute("INSERT INTO trail VALUES(?,?,?,?,?)", (place["id"], *place["trail"]))
         counts[place["k"]] = counts.get(place["k"], 0) + 1
     db.execute("INSERT INTO word(word) VALUES('optimize')")
     db.execute("INSERT INTO words VALUES(?)", ("\n".join(sorted(w for w in vocabulary if len(w) > 2 and not w.isdigit())).encode(),))
@@ -206,8 +230,11 @@ def write(path, rows, edges, spell):
     return counts
 
 
-def build(folder, release, parts, spell=latin):
+def build(folder, release, trails, parts, spell=latin):
     rows, pieces = {}, {}
+    with lzma.open(trails, "rt", encoding="utf-8") as f:
+        for i, line in enumerate(f):
+            rows[i] = trail(line)
     for part in parts:
         with open(part + ".places") as f:
             for line in f:
@@ -216,7 +243,7 @@ def build(folder, release, parts, spell=latin):
         with open(part + ".borders") as f:
             pieces.update(dict.fromkeys(f))  # a border that is there twice would be crossed twice
     path = os.path.join(folder, "names.db")
-    counts = write(path, list(rows.values()), bands(map(json.loads, pieces)), spell)
+    counts = write(path, [row for row in rows.values() if row], bands(map(json.loads, pieces)), spell)
     with open(path, "rb") as f:
         raw = f.read()
     os.remove(path)
@@ -241,7 +268,7 @@ def check(folder, previous=None, known=KNOWN, most=0.1):
         for name, what, lat, lon in known:
             query = " AND ".join(f'"{w}"' for w in fold(name).split()) + f" AND _{what}"
             found = db.execute("SELECT p.x, p.y, p.country FROM word JOIN place p ON p.id = word.rowid WHERE word MATCH ?", (query,)).fetchall()
-            assert any(abs(x / 1e5 - lon) < 0.05 and abs(y / 1e5 - lat) < 0.05 and c for x, y, c in found), f"{name} is not there: {found[:5]}"
+            assert any(max(abs(x / 1e5 - lon), abs(y / 1e5 - lat)) < (0.7 if what == "trail" else 0.05) and c for x, y, c in found), f"{name} is not there: {found[:5]}"
         lost = db.execute("SELECT avg(country IS NULL) FROM place WHERE kind != 'country'").fetchone()[0]
         assert lost < most, f"{lost:.0%} without a country"
     finally:
@@ -291,7 +318,10 @@ def test():
             f.writelines(json.dumps(p) + "\n" for p in found)
         with open(os.path.join(folder, "a.borders"), "w") as f:
             f.writelines(json.dumps(p) + "\n" for p in borders(opl))
-        build(folder, "names-1", [os.path.join(folder, "a")] * 2, lambda names: {n: "Malʹovica" for n in names})
+        with lzma.open(os.path.join(folder, "trails.list.xz"), "wt", encoding="utf-8") as f:
+            for name, network in (("Szlak Brdy", "rwn"), ("Szlak Brdy", "lwn"), ("—", "")):
+                f.write(json.dumps({"i": 5, "r": [5, 6], "m": 154_100, "x": 1_950_000, "y": 5_350_000, "q": [[-3, 214], [78, 214]], "t": {"route": "hiking", "name": name, "ref": "KP-202n", "network": network}}) + "\n")
+        build(folder, "names-1", os.path.join(folder, "trails.list.xz"), [os.path.join(folder, "a")] * 2, lambda names: {n: "Malʹovica" for n in names})
         known = (("murowaniec", "hut", 49.0, 20.0),)
         check(folder, {"places": {"hut": 1}}, known, 0.5)
         with open(os.path.join(folder, "a.db"), "wb") as f:
@@ -301,6 +331,8 @@ def test():
         assert ask("murow*") == [("Schronisko Murowaniec", "hut", "PL", "Zakopane"), ("Murowaniec", "village", "PL", None)], ask("murow*")
         assert ask("malj*") == ask("мальовица") == [("Maljowiza", "peak", None, None)] and ask("mal*") == ask("malj*"), ask("mal*")
         assert ask("_200_139 AND _hut") == [("Schronisko Murowaniec", "hut", "PL", "Zakopane")] and ask("pologne")[0][0] == "Polska"
+        assert [r[:3] for r in ask("brdy AND _trail")] == [("Szlak Brdy", "trail", "PL")] * 2 and ask("kp AND 202n AND _179_143") == ask("brdy") != []
+        assert db.execute("SELECT t.length, t.routes, t.squares, p.weight, p.others FROM trail t JOIN place p USING(id)").fetchone() == (154_100, "5 6", struct.pack("<4h", -3, 214, 78, 214), 50, "\tKP-202n")
         assert b"\nmurowaniec\n" in db.execute("SELECT list FROM words").fetchone()[0]
         for bad in (lambda: check(folder, {"places": {"hut": 3}}, known, 0.5), lambda: check(folder, known=known), lambda: check(folder, most=0.5)):
             try:
@@ -317,7 +349,7 @@ if __name__ == "__main__":
         for thing in {"places": places, "borders": borders}[command](sys.stdin):
             print(json.dumps(thing, ensure_ascii=False, separators=(",", ":")))
     elif command == "build":
-        build(args[0], args[1], args[2:])
+        build(args[0], args[1], args[2], args[3:])
     elif command == "check":
         check(args[0], json.load(open(args[1])) if len(args) > 1 and os.path.exists(args[1]) else None)
     else:

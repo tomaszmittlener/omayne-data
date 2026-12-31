@@ -8,6 +8,7 @@ python3 trails.py test
 import array
 import hashlib
 import json
+import lzma
 import math
 import os
 import re
@@ -20,6 +21,9 @@ SIDE = 0.25  # degrees, one square of the app
 IN_FILE = 20  # squares on each side of a file: 5 degrees
 ROUTES = {"hiking", "foot", "bicycle", "mtb"}
 TAGS = ("route", "name", "ref", "network", "colour", "osmc:symbol")
+# Other names of a trail, only for the search.
+NAMES = ("name:en", "name:pl", "name:de", "name:fr", "name:es", "name:it", "name:cs", "int_name", "alt_name", "short_name", "official_name", "loc_name")
+SIDEWAYS = {"alternative", "alternate", "excursion", "approach", "connection", "link"}  # do not make the trail longer
 BASE = "https://github.com/tomaszmittlener/omayne-data/releases/download/"
 MAGIC = b"OMT1"
 ENTRY = struct.Struct("<iiII32s")  # x, y, offset in the file, length, SHA-256
@@ -52,20 +56,28 @@ def facts(tags):
     return found
 
 
-def read(lines, routes, ways, about):
-    """Adds the routes and the ways of one continent. A trail over a border is in two of them, each with its own part of the ways."""
+def read(lines, routes, ways, about, listed):
+    """Adds the routes and the ways of one continent, and to `listed` what the search has to know. A trail over a border is in two of them, each with its own part of the ways."""
     count = 0
     for line in lines:
         if line[0] == "r":
             fields = line.rstrip("\n").split(" ")
             tags = next((f[1:] for f in fields if f[0] == "T"), "")
             tags = {text(k): text(v) for k, v in (t.split("=", 1) for t in tags.split(",") if t)}
-            if tags.get("type") != "route" or tags.get("route") not in ROUTES:
+            if tags.get("type") not in ("route", "superroute") or tags.get("route") not in ROUTES or tags.get("state") in ("proposed", "abandoned", "disused", "removed"):
+                continue
+            route = int(fields[0][1:])
+            members = [m.split("@", 1) for m in next((f[1:] for f in fields if f[0] == "M"), "").split(",") if m]
+            keep = {k: tags[k] for k in TAGS if tags.get(k)}
+            # The signs between two numbered crossings, as in the Netherlands, are no trail that somebody looks for.
+            if (tags.get("name") or tags.get("ref")) and tags.get("network:type") != "node_network" and not re.fullmatch(r"[\d\W]*", tags.get("name") or tags["ref"]):
+                listed[route] = (keep | {k: tags[k] for k in NAMES if tags.get(k)} | ({"known": "yes"} if tags.get("wikidata") or tags.get("wikipedia") else {}),
+                                 [(int(m[0][1:]), 0 if role in SIDEWAYS else 0.5 if role in ("forward", "backward") else 1) for m in members if m[0][0] == "w" for role in [text(m[1]) if len(m) > 1 else ""]],
+                                 [int(m[0][1:]) for m in members if m[0][0] == "r"])
+            if tags["type"] == "superroute":
                 continue
             count += 1
-            members = next((f[1:] for f in fields if f[0] == "M"), "")
-            routes[int(fields[0][1:])] = ({k: tags[k] for k in TAGS if tags.get(k)},
-                                          [int(m[1:].split("@", 1)[0]) for m in members.split(",") if m.startswith("w")])
+            routes[route] = (keep, [int(m[0][1:]) for m in members if m[0][0] == "w"])
         elif line[0] == "w":
             fields = line.rstrip("\n").split(" ")
             points = array.array("i")
@@ -180,7 +192,40 @@ def pack(square, routes, ways, about, spots=()):
     return squeeze.compress(raw) + squeeze.flush()
 
 
-def write(folder, release, routes, ways, about, counts, spots={}):
+def metres(points):
+    return sum(math.hypot((points[i + 2] - points[i]) * math.cos(math.radians(points[i + 1] / 1e5)), points[i + 3] - points[i + 1]) for i in range(0, len(points) - 2, 2)) * 1.11195
+
+
+def trails(listed, ways, cover):
+    """The trails with a name, for the search: how long, where, and which routes they are made of. A long one is often only a list of its parts."""
+    def parts(route, seen):
+        if route in listed and route not in seen:
+            seen.append(route)
+            for part in listed[route][2]:
+                parts(part, seen)
+        return seen
+    long = {}
+    for route, (tags, _, _) in sorted(listed.items()):
+        its = [r for r in parts(route, []) if r in cover]
+        members = {}
+        for part in its:
+            for way, share in listed[part][1]:
+                if way in ways and way not in members:
+                    if way not in long:
+                        long[way] = metres(ways[way])
+                    members[way] = long[way] * share
+        total, along = sum(members.values()), 0
+        if total < 1000:
+            continue
+        for way, length in members.items():
+            along += length
+            if along >= total / 2:
+                break
+        middle = len(ways[way]) // 4 * 2  # half of its points
+        yield {"i": route, "r": its, "m": round(total), "x": ways[way][middle], "y": ways[way][middle + 1], "q": sorted(set().union(*(cover[r] for r in its))), "t": tags}
+
+
+def write(folder, release, routes, ways, about, counts, spots={}, listed={}):
     on = {}
     for route, (_, members) in routes.items():
         for way in members:
@@ -199,6 +244,18 @@ def write(folder, release, routes, ways, about, counts, spots={}):
     for _, spot in sorted(spots.items()):
         near.setdefault((spot["l"][0] // side, spot["l"][1] // side), []).append(spot)
         kinds[spot["k"]] = kinds.get(spot["k"], 0) + 1
+    cover = {}
+    for square, its in squares.items():
+        for _, on in its:
+            for route in on:
+                cover.setdefault(route, set()).add(square)
+    many, path = 0, os.path.join(folder, "trails.list.xz")
+    with lzma.open(path, "wt", encoding="utf-8", preset=6) as f:
+        for trail in trails(listed, ways, cover):
+            f.write(json.dumps(trail, ensure_ascii=False, separators=(",", ":")) + "\n")
+            many += 1
+    with open(path, "rb") as f:
+        about_list = {"trails": many, "size": os.path.getsize(path), "sha256": hashlib.sha256(f.read()).hexdigest()}
     files = {}
     for square in sorted(squares.keys() | near.keys()):
         files.setdefault(name(*square), []).append(square)
@@ -215,7 +272,7 @@ def write(folder, release, routes, ways, about, counts, spots={}):
             f.write(head + b"".join(body))
         index[file] = {"size": at, "header": hashlib.sha256(head).hexdigest()}
     told = {what: sum(what in about[way] and (what != "d" or about[way]["d"] > 3) for way in on if way in about) for what in "dxo"}
-    latest = {"release": release, "base": BASE + release + "/", "routes": counts, "points": kinds, "facts": told, "files": index}
+    latest = {"release": release, "base": BASE + release + "/", "routes": counts, "points": kinds, "facts": told, "list": about_list, "files": index}
     with open(os.path.join(folder, "latest.json"), "w") as f:
         json.dump(latest, f, separators=(",", ":"))
 
@@ -243,7 +300,10 @@ def check(folder, previous=None, known=KNOWN):
     for square in known:
         assert painted.get(square, 0) >= 10, f"only {painted.get(square, 0)} painted trails in {square}"
         assert spots[square] >= 10, f"only {spots[square]} points in {square}"
-    assert len(latest["files"]) <= 1000, "more files than a release of GitHub can hold"
+    with open(os.path.join(folder, "trails.list.xz"), "rb") as f:
+        assert hashlib.sha256(f.read()).hexdigest() == latest["list"]["sha256"], "another list"
+    assert latest["list"]["trails"] >= (previous or {}).get("list", {}).get("trails", 0) * 0.95, latest["list"]
+    assert len(latest["files"]) < 1000, "more files than a release of GitHub can hold"
     assert latest["routes"], "no part of the world"
     assert not known or all(latest["facts"].values()), latest["facts"]
     before = previous or {"routes": {}}
@@ -255,20 +315,20 @@ def check(folder, previous=None, known=KNOWN):
         for part, count in before.get(what, {}).items():
             now = latest[what].get(part, 0)
             assert part in gone or now >= count * 0.95, f"{part}: {now} {what}, {count} before"
-    print(f"{len(painted)} squares, {len(latest['files'])} files, {sum(f['size'] for f in latest['files'].values()) / 1e6:.1f} MB, {latest['routes']}, {latest['points']}, {latest['facts']}")
+    print(f"{len(painted)} squares, {len(latest['files'])} files, {sum(f['size'] for f in latest['files'].values()) / 1e6:.1f} MB, {latest['routes']}, {latest['points']}, {latest['facts']}, {latest['list']}")
 
 
 def test():
     import tempfile
     one = ["n1 v1 x1y1\n", "w10 v1 Tname=a%20%b,highway=path,sac_scale=demanding_alpine_hiking,safety_rope=yes,oneway=yes Nn1x15.6y50.8,n2x15.7y50.8,n3x15.8y50.8\n", "w11 v1 T Nn3x15.8y50.8,n9xy\n",
            "r1 v1 Ttype=route,route=hiking,osmc:symbol=red:white:red_bar,name=G%142%ówny%20%Szlak,note=x Mw10@,w11@main,w12@,n1@\n",
-           "r2 v1 Ttype=route,route=bus Mw10@\n", "r3 v1 Ttype=superroute,route=hiking Mr1@\n"]
+           "r2 v1 Ttype=route,route=bus Mw10@\n", "r3 v1 Ttype=superroute,route=hiking,ref=E3,name:pl=Długi Mr1@,r3@\n", "r4 v1 Ttype=route,route=hiking,name=12-7 Mw10@\n", "r5 v1 Ttype=route,route=hiking,name=Plan,state=proposed Mw10@\n"]
     assert [facts(t) for t in ({"highway": "path"}, {"highway": "path", "oneway": "yes", "bicycle": "designated"}, {"highway": "residential", "oneway": "yes"}, {"highway": "path", "oneway": "yes", "oneway:foot": "no"},
                                {"highway": "track", "oneway:foot": "-1", "ladder": "no"}, {"highway": "via_ferrata", "rungs": "yes"})] == [{}, {}, {}, {}, {"o": -1}, {"d": 7, "x": 1}]
     one.append("w13 v1 Thighway=via_ferrata Nn1x15.6y50.8,n2x15.7y50.8\n")  # on no trail
     two = ["w12 v1 T Nn3x15.8y50.8,n4x15.8y51.1\n", one[3]]
-    routes, ways, about = {}, {}, {}
-    assert (read(one, routes, ways, about), read(two, routes, ways, about)) == (1, 1)
+    routes, ways, about, listed = {}, {}, {}, {}
+    assert (read(one, routes, ways, about, listed), read(two, routes, ways, about, listed)) == (2, 1)
     assert set(ways) == {10, 12, 13} and routes[1] == ({"route": "hiking", "name": "Główny Szlak", "osmc:symbol": "red:white:red_bar"}, [10, 11, 12])
     assert (name(62, 203), name(-1, -1), name(-20, 0)) == ("E15_N50", "W5_S5", "W5_N0")
     def thing(i, shape, **tags):
@@ -283,10 +343,14 @@ def test():
     assert found["a4"]["l"] == [1002500, 4601500] and 500 < int(found["a4"]["t"]["ha"]) < 700, found["a4"]
     spots = found
     with tempfile.TemporaryDirectory() as folder:
-        write(folder, "data-1", routes, ways, about, {"a": 1}, spots)
+        write(folder, "data-1", routes, ways, about, {"a": 1}, spots, listed)
+        with lzma.open(os.path.join(folder, "trails.list.xz"), "rt", encoding="utf-8") as f:
+            its = [json.loads(line) for line in f]
+        assert [(t["i"], t["r"], t["t"].get("name:pl")) for t in its] == [(1, [1], None), (3, [1], "Długi")] and [62, 203] in its[0]["q"] and its[1]["t"]["ref"] == "E3"
+        assert 47_000 < its[0]["m"] < 48_000 and its[0]["m"] == its[1]["m"] and (its[0]["x"], its[0]["y"]) == (1580000, 5110000), its
         found = dict(squares_of(os.path.join(folder, "E15_N50.trails")))
         assert [w["i"] for w in found[(62, 203)]["ways"]] == [10, 13] and [w["i"] for w in found[(63, 203)]["ways"]] == [10, 12]
-        assert found[(63, 203)]["ways"][0] == {"i": 10, "r": [0], "l": [1560000, 5080000, 10000, 0, 10000, 0], "d": 5, "x": 1, "o": 1} and found[(62, 203)]["ways"][1]["r"] == []
+        assert found[(63, 203)]["ways"][0] == {"i": 10, "r": [0, 1], "l": [1560000, 5080000, 10000, 0, 10000, 0], "d": 5, "x": 1, "o": 1} and found[(62, 203)]["ways"][1]["r"] == []
         assert found[(63, 204)]["ways"][0]["i"] == 12 and (62, 202) not in found  # no trails there
         assert [p["k"] for p in found[(62, 203)]["points"]] == ["spring", "tower"] and "points" not in found[(63, 204)]
         assert dict(squares_of(os.path.join(folder, "E135_N35.trails")))[(556, 140)] == {"routes": [], "ways": [], "points": [spots["n3"]]}  # no trails, but a castle
@@ -304,15 +368,15 @@ def test():
 if __name__ == "__main__":
     command, *args = sys.argv[1:]
     if command == "build":
-        routes, ways, about, counts, spots = {}, {}, {}, {}, {}
+        routes, ways, about, counts, spots, listed = {}, {}, {}, {}, {}, {}
         for path in args[2:]:
             opl = subprocess.Popen(["osmium", "cat", "--no-progress", "-f", "opl,locations_on_ways=true", "-o", "-", path], stdout=subprocess.PIPE, encoding="utf-8")
-            counts[os.path.basename(path).removesuffix(".pbf")] = read(opl.stdout, routes, ways, about)
+            counts[os.path.basename(path).removesuffix(".pbf")] = read(opl.stdout, routes, ways, about, listed)
             assert opl.wait() == 0, path
             with open(path.removesuffix(".pbf") + ".points") as f:
                 spots.update(json.loads(line) for line in f)
             print(path, len(routes), "routes", len(ways), "ways", len(spots), "points", flush=True)
-        write(args[0], args[1], routes, ways, about, counts, spots)
+        write(args[0], args[1], routes, ways, about, counts, spots, listed)
     elif command == "points":
         for point in points(sys.stdin):
             print(json.dumps(point, ensure_ascii=False, separators=(",", ":")))

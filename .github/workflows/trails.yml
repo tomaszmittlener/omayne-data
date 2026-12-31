@@ -101,7 +101,7 @@ jobs:
           gh release view "$RELEASE" >/dev/null 2>&1 || gh release create "$RELEASE" --title "$RELEASE" \
             --notes "Marked trails, springs, huts, castles, viewing towers and glaciers. © OpenStreetMap contributors, ODbL 1.0."
           # GitHub slows down whoever sends many files at once, so a refused part waits and comes again.
-          ls out/*.trails | xargs -n 40 > parts
+          ls out/*.trails out/trails.list.xz | xargs -n 40 > parts
           while read -r files; do
             for wait in 60 300 900 1800 0; do
               gh release upload "$RELEASE" $files --clobber < /dev/null && break
@@ -111,7 +111,7 @@ jobs:
           done < parts
           # What everybody can load now, not what was sent.
           mkdir up && cd up
-          ls ../out | grep 'trails$' | sed "s|.*|https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE/&|" |
+          ls ../out | grep -E 'trails$|xz$' | sed "s|.*|https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE/&|" |
             xargs -P 8 -n 20 curl -fsSL --retry 5 --retry-delay 20 --retry-all-errors --remote-name-all
           cp ../out/latest.json . && cd .. && python3 trails.py check up v1/latest.json
 

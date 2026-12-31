@@ -8,8 +8,12 @@ on:
         # The mirror of a university, where Geofabrik sends everybody for this file. Geofabrik itself often refuses the machines of GitHub.
         default: https://ftp.gwdg.de/pub/misc/openstreetmap/download.geofabrik.de/europe-latest.osm.pbf
 
+      run:
+        description: Number of an earlier run, at most 7 days old. Its names and borders are taken, nothing is loaded. The trails are always the current ones.
+
 permissions:
   contents: write
+  actions: read # the files of an earlier run
 
 concurrency: names
 
@@ -28,6 +32,7 @@ jobs:
           python3 -c "import names; found = names.latin({'Мальовица', 'Όλυμπος'}); print(found); assert found['Мальовица'] == 'Malʹovica' and len(found) == 2"
 
       - name: Only the names and the borders
+        if: ${{ !inputs.run }}
         run: |
           set -o pipefail
           # The bigger disk of the two; Europe alone has 36 GB.
@@ -57,6 +62,16 @@ jobs:
           wc -l parts/*
 
       # A change of names.py needs no second load of the big file.
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.run }}
+        with:
+          name: parts
+          path: earlier
+          run-id: ${{ inputs.run }}
+          github-token: ${{ github.token }}
+      - if: ${{ inputs.run }}
+        run: echo "WORK=$PWD/earlier" >> "$GITHUB_ENV"; mkdir earlier/parts && mv earlier/europe.* earlier/parts/
+
       - uses: actions/upload-artifact@v4
         with:
           name: parts
@@ -68,7 +83,8 @@ jobs:
           RELEASE="names-$(date -u +%Y%m%d)-${{ github.run_number }}"
           echo "RELEASE=$RELEASE" >> "$GITHUB_ENV"
           mkdir out
-          time python3 names.py build out "$RELEASE" $(ls "$WORK"/parts/*.places | sed 's/.places$//')
+          curl -fsSL --retry 5 --retry-delay 20 --retry-all-errors -A omayne-data -o trails.list.xz "$(python3 -c 'import json; print(json.load(open("v1/latest.json"))["base"])')trails.list.xz"
+          time python3 names.py build out "$RELEASE" trails.list.xz $(ls "$WORK"/parts/*.places | sed 's/.places$//')
 
       - uses: actions/upload-artifact@v4
         with:
