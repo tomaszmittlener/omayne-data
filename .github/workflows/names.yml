@@ -58,13 +58,19 @@ jobs:
           done
           wc -l parts/*
 
+      # A change of names.py needs no second load of the big file.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: parts
+          path: ${{ env.WORK }}/parts
+          retention-days: 7
+
       - name: File
         run: |
           RELEASE="names-$(date -u +%Y%m%d)-${{ github.run_number }}"
           echo "RELEASE=$RELEASE" >> "$GITHUB_ENV"
           mkdir out
           time python3 names.py build out "$RELEASE" $(ls "$WORK"/parts/*.places | sed 's/.places$//')
-          python3 names.py check out names/v1/latest.json
 
       - uses: actions/upload-artifact@v4
         with:
@@ -72,6 +78,8 @@ jobs:
           path: out
           retention-days: 7
           compression-level: 0
+
+      - run: python3 names.py check out names/v1/latest.json
 
       # The app follows names/v1/latest.json, so nothing changes for it before the last step.
       - name: Release
