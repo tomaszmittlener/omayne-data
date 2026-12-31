@@ -15,8 +15,8 @@ Used kilometres: car 61 %, bicycle 19 %, unknown 12 %, foot 7.5 %. Where the wor
 kilometres by car and 79 % by bicycle; on foot 60 %, because drives to the trailhead are in those traces.
 
 The rule for the kind of bicycle was found on 6,090 rides in seven regions of Germany, Poland and Czechia. Of the rides that say MTB it calls 83 % MTB, of
-those that say road bike 73 % (only 33 rides) and none gravel or MTB. One of eight touring rides comes out as MTB. Nobody can check `gravel` on this
-dump: in 2013 hardly anybody used the word.
+those that say road bike 73 % (only 33 rides) and none gravel or MTB. One of eight touring rides comes out as MTB. In all of Europe, by km, the rule calls 78 % of the MTB rides MTB and 13 % gravel, and
+72 % of the road bike rides road. Nobody can check `gravel` on this dump: in 2013 hardly anybody used the word.
 
 ## What is counted
 
@@ -59,6 +59,8 @@ also shows places where no mode alone has 3.
 
 A place has a kind when at least two bicycles there had it, a third of all bicycles there, and more than any other kind. The bicycles are counted together, so
 the limit of 3 traces is for all of them, not for each kind. Release `heat-20261231-1` has no kinds yet.
+In `heat-20261231-3`, the first with kinds, 64 % of the bicycle cells are `untyped`, 23 % `mtb`, 7 % `gravel` and 6 % `road`. In Berlin and
+London most of the `untyped` are slow rides on asphalt. It took 1 h 42 min, one hour of it to load the roads.
 
 A cell is one pixel of a 256 px Web Mercator tile of zoom 13 (`zoom` 21 in `latest.json` = 2^21 columns in the world), about 12 m at 50 degrees
 north. The tile of a cell is column / 256 and row / 256. A cell belongs to the square with its middle, so no cell is there twice.
@@ -72,3 +74,6 @@ Steps are in `steps` of `latest.json`: 1 = 3 to 4 traces, 2 = 5 to 8, 3 = 9 to 1
 2013: most of its traces came before the change of the licence. A new dump will be under the
 [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). `licence` in `latest.json` says which one. These files stay apart from the
 trails and are not merged with them.
+
+The kind of bicycle also uses the roads of today, which are under the ODbL. Whether both licences allow that together on the dump of 2013 is not checked by a
+lawyer. With a new dump everything is under the ODbL. Until then the files are for development.
