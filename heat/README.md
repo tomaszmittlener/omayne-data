@@ -1,0 +1,56 @@
+# heat
+
+Where people walk, ride and drive: how many different GPS traces go through a place. Made from the public dump of the traces that people
+uploaded to OpenStreetMap. Europe only, the same files of 5 x 5 degrees as the trails.
+
+**The present dump is from April 2013.** It is here to build and to test the whole way from traces to the map. OpenStreetMap prepares a
+[new weekly dump](https://github.com/openstreetmap/chef/pull/887). When it is there, `.github/workflows/heat.yml` gets its address, and the
+files stay the same for the app. The new dump is much bigger (its author expects 125 to 170 GB), so it will need a bigger disk than that of a GitHub machine.
+
+`heat.go` makes the files, `heat_test.go` checks its rules, `.github/workflows/heat.yml` runs it by hand. `heat/v1/latest.json` names the
+current release (`heat-...`); `report.json` in the release has the kilometres of each mode and of all that was thrown out.
+
+## What is counted
+
+- Each trace counts once for each place, so a slow or a repeated round is not more popular. The same recording uploaded twice counts once.
+- **Mode** comes from the speed of each leg, not from the whole trace: a drive to the trailhead is a car, the walk after it is on foot. Words
+  in the name, description and tags in many languages ("Radtour", "hiking", "авто") decide where the speed fits more than one mode.
+  What fits none well, and traces without a time, are `unknown`. Speed does not tell a road bike from a mountain bike.
+- Thrown out: trains, planes, boats and skis by their words, anything faster than a car, jumps of the receiver, lines between points more than
+  500 m apart. A slow train that nobody named stays in as a car.
+
+## Privacy
+
+- Only steps of counts are published. No names, no texts, no ids, no times, no single traces.
+- A cell is shown only when at least 3 different traces go through it or the cells around it. The dump does not say who made a trace, so three
+  traces may still be three days of one person.
+- The first and the last 200 m of each trace are not used, because somebody may live there.
+- Traces that were deleted or hidden since 2013 are left out (`gpx_ids/identifiable.txt` of OpenStreetMap, read at each run).
+
+## Format 1
+
+Files `E15_N50.heat`, little-endian, with the header of the trails: `OMH1`, the number of squares (uint32), then for each square of a quarter of
+a degree x and y (int32), offset and length (uint32) and the SHA-256 of its part. A part is raw deflate of:
+
+| Bytes | What |
+|---|---|
+| 16 | column and row of the first cell, width and height of the grid in cells (uint32) |
+| for each of the five layers: 4 | number of its cells n (uint32) |
+| n varints (LEB128) | the way from the cell before, row after row, the first one from -1. Place = (row - first row) x width + column - first column |
+| n bytes | the step of each cell, 1 to 7 |
+
+The layers come in this order: `foot`, `bicycle`, `car`, `unknown`, `all`. `all` counts a trace once whatever its mode, so it is not the sum, and it
+also shows places where no mode alone has 3.
+
+A cell is one pixel of a 256 px Web Mercator tile of zoom 13 (`zoom` 21 in `latest.json` = 2^21 columns in the world), about 12 m at 50 degrees
+north. The tile of a cell is column / 256 and row / 256. A cell belongs to the square with its middle, so no cell is there twice.
+
+Steps are in `steps` of `latest.json`: 1 = 3 to 4 traces, 2 = 5 to 8, 3 = 9 to 16, 4 = 17 to 32, 5 = 33 to 64, 6 = 65 to 128, 7 = more.
+`from` and `to` are the first and the last day of an upload, `credit` and `licence` are for the screen.
+
+## Licence of the data
+
+© [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0/) for the dump of
+2013: most of its traces came before the change of the licence. A new dump will be under the
+[Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). `licence` in `latest.json` says which one. These files stay apart from the
+trails and are not merged with them.

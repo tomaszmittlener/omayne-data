@@ -1,0 +1,91 @@
+name: Heat
+
+on:
+  workflow_dispatch: # by hand only: there is no new dump yet
+    inputs:
+      source:
+        description: A dump of the GPS traces of OpenStreetMap (gpx.bz2). It has to fit on the disk.
+        default: https://pub-45584e6cee5042c9958dc43a778b2813.r2.dev/gpx-planet-2013.gpx.bz2
+      licence: # the traces before September 2012 came under CC BY-SA, later ones under ODbL
+        description: Licence of the result
+        default: CC BY-SA 2.0
+
+permissions:
+  contents: write
+
+concurrency: heat
+
+jobs:
+  heat:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE: ${{ inputs.source }}
+      LICENCE: ${{ inputs.licence }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: false
+      - run: sudo apt-get update -q && sudo apt-get install -qy lbzip2
+      - run: cd heat && go vet heat.go && go test heat.go heat_test.go && go build -o "$RUNNER_TEMP/heat" heat.go
+
+      - name: Load
+        run: |
+          # The bigger disk of the two.
+          room=$(df --output=avail,target / /mnt | tail -n +2 | sort -rn | head -1 | awk '{print $2}')
+          work="${room%/}/work"; sudo mkdir -p "$work"; sudo chown "$USER" "$work"; echo "WORK=$work" >> "$GITHUB_ENV"; cd "$work"; df -h .
+          curl -fsSL --retry 8 --retry-delay 60 --retry-all-errors -C - -A omayne-data -o dump.gpx.bz2 "$SOURCE"
+          # What is public now. A trace that somebody took back since then is left out.
+          curl -fsSL --retry 8 --retry-delay 60 --retry-all-errors -A omayne-data -o ids.txt https://planet.openstreetmap.org/gpx_ids/identifiable.txt
+          ls -la
+
+      - name: Traces to cells
+        run: |
+          set -o pipefail
+          cd "$WORK"
+          time lbzip2 -dc dump.gpx.bz2 | "$RUNNER_TEMP/heat" read ids.txt "$GITHUB_WORKSPACE/v1/latest.json" cells
+          rm dump.gpx.bz2; du -sh cells; df -h .
+
+      - name: Files
+        run: |
+          RELEASE="heat-$(date -u +%Y%m%d)-${{ github.run_number }}"
+          echo "RELEASE=$RELEASE" >> "$GITHUB_ENV"
+          time "$RUNNER_TEMP/heat" build "$WORK/cells" out "$RELEASE" "$SOURCE" "$LICENCE"
+          "$RUNNER_TEMP/heat" check out heat/v1/latest.json
+          cp "$WORK/cells/report.json" out/
+          ls -laS out | head; du -sh out
+
+      # The app follows heat/v1/latest.json, so nothing changes for it before the last step.
+      - name: Release
+        run: |
+          gh release view "$RELEASE" >/dev/null 2>&1 || gh release create "$RELEASE" --title "$RELEASE" --latest=false \
+            --notes "Where people walk, ride and drive: counts of GPS traces. © OpenStreetMap contributors, $LICENCE. Not a part of the trails (data-...), which have another licence."
+          # GitHub slows down whoever sends many files at once, so a refused part waits and comes again.
+          ls out/*.heat out/report.json | xargs -n 40 > parts
+          while read -r files; do
+            for wait in 60 300 900 1800 0; do
+              gh release upload "$RELEASE" $files --clobber < /dev/null && break
+              [ "$wait" = 0 ] && exit 1
+              sleep "$wait"
+            done
+          done < parts
+          # What everybody can load now, not what was sent.
+          mkdir up && cd up
+          ls ../out | grep 'heat$' | sed "s|.*|https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE/&|" |
+            xargs -P 8 -n 20 curl -fsSL --retry 5 --retry-delay 20 --retry-all-errors --remote-name-all
+          cp ../out/latest.json . && cd .. && "$RUNNER_TEMP/heat" check up heat/v1/latest.json
+
+      - name: Make it current
+        if: github.ref == 'refs/heads/main'
+        run: |
+          mkdir -p heat/v1 && cp out/latest.json heat/v1/latest.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add heat/v1/latest.json
+          git diff --cached --quiet || git commit -qm "heat: $RELEASE"
+          git pull -q --rebase && git push
+          gh release list --limit 100 --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[].tagName' | grep '^heat-' | tail -n +4 |
+            while read -r old; do gh release delete "$old" --yes --cleanup-tag; done

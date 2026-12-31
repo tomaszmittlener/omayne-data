@@ -16,6 +16,8 @@ towers, glaciers with a name).
 - A new release becomes current only when all its files are up and checked. The last three stay; going back is one change of `latest.json`.
 - Another format gets another folder (`v2/`). Older apps go on reading `v1/`.
 
+[`heat/`](heat/README.md) is a thing of its own: where people walk, ride and drive, with its own releases, index and licence.
+
 `trails.py` makes the files, `.github/workflows/trails.yml` runs it once a month with the continents of [Geofabrik](https://download.geofabrik.de).
 
 ## Format 1
@@ -51,6 +53,8 @@ springs and towers are left out. An area is one place inside it.
 number of routes of each continent and of points of each kind, so a release that lost many is stopped.
 
 ## Licence of the data
+
+This is about the trails and points. The files of `heat/` have [their own](heat/README.md#licence-of-the-data).
 
 © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). The data is a derivative database under the
 [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/).
