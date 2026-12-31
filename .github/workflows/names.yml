@@ -25,7 +25,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update -q && sudo apt-get install -qy osmium-tool icu-devtools
-      - run: python3 names.py test && test "$(echo Мальовица | uconv -f utf-8 -t utf-8 -x 'Any-Latin; NFD; [:Mn:] Remove; NFC')" = Malʹovica
+      - run: |
+          python3 names.py test
+          python3 -c "import names; found = names.latin({'Мальовица', 'Όλυμπος'}); print(found); assert found['Мальовица'] == 'Malʹovica' and len(found) == 2"
 
       - name: Only the names and the borders
         run: |

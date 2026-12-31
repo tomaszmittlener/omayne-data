@@ -134,7 +134,10 @@ def latin(names):
     names = sorted(names)
     if not names:
         return {}
-    out = subprocess.run(["uconv", "-f", "utf-8", "-t", "utf-8", "-x", "Greek-Latin/UNGEGN; Any-Latin; NFD; [:Mn:] Remove; NFC"], input="\n".join(names) + "\n", capture_output=True, check=True, encoding="utf-8").stdout.splitlines()
+    text = "\n".join(names) + "\n"
+    for way in ("Greek-Latin/UNGEGN", "Any-Latin"):
+        text = subprocess.run(["uconv", "-f", "utf-8", "-t", "utf-8", "-x", way], input=text, capture_output=True, check=True, encoding="utf-8").stdout
+    out = unicodedata.normalize("NFC", "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c))).splitlines()
     assert len(out) == len(names)
     return {a: b for a, b in zip(names, out) if LATIN.search(b)}
 
