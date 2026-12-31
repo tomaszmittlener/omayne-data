@@ -123,6 +123,6 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add v1/latest.json
           git diff --cached --quiet || git commit -qm "data: $RELEASE"
-          git pull -q --rebase && git pull -q --rebase && git push
+          git pull -q --rebase && git push
           gh release list --limit 100 --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[].tagName' | grep '^data-' | tail -n +4 |
             while read -r old; do gh release delete "$old" --yes --cleanup-tag; done
