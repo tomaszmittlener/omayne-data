@@ -1,8 +1,6 @@
 name: Names
 
 on:
-  push: # a small test; goes away before this is merged
-    branches: [names]
   workflow_dispatch: # by hand while the app is being built. On another branch it uploads nothing: the file is in the run
     inputs:
       source:
@@ -21,7 +19,7 @@ jobs:
     timeout-minutes: 300
     env:
       GH_TOKEN: ${{ github.token }}
-      SOURCE: ${{ inputs.source || 'https://download.geofabrik.de/europe/poland-latest.osm.pbf https://download.geofabrik.de/europe/alps-latest.osm.pbf https://download.geofabrik.de/europe/bulgaria-latest.osm.pbf' }}
+      SOURCE: ${{ inputs.source }}
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update -q && sudo apt-get install -qy osmium-tool icu-devtools

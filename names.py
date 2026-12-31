@@ -121,12 +121,13 @@ def bands(pieces):
 
 
 def country(x, y, edges):
-    """The one whose border is crossed an odd number of times on the way west."""
-    inside = set()
+    """The one whose border is crossed an odd number of times on the way west, and on the way east too: of the countries at the edge of an extract
+    only a piece of the border is there, on one side."""
+    west, east = set(), set()
     for a, b, c, d, code in edges.get(y // BAND, ()):
-        if (b > y) != (d > y) and a + (y - b) * (c - a) / (d - b) < x:
-            inside ^= {code}
-    return min(inside) if inside else None
+        if (b > y) != (d > y):
+            (west if a + (y - b) * (c - a) / (d - b) < x else east).symmetric_difference_update({code})
+    return min(west & east, default=None)
 
 
 def latin(names):
@@ -275,10 +276,10 @@ def test():
     found = list(places(lines))
     assert [p["k"] for p in found] == ["town", "hut", "hut", "village", "peak", "pass", "country"], found
     assert found[1]["w"] == 63 and found[0]["w"] == 62 and found[4]["e"] == 2729 and found[5]["x"] == 1010000
-    # Two countries beside each other, and a hole. A third one was cut by the extract.
+    # Two countries beside each other, and a hole. Of a third one, DE, only the border with PL is there.
     opl = ["w1 v1 T Nn1x18y48,n2x18y54,n3x23y54\n", "w2 v1 T Nn3x23y54,n4x23y48,n1x18y48\n", "w3 v1 T Nn3x23y54,n5x30y54,n6x30y48,n4x23y48\n", "w4 v1 T Nn7x19y50,n8x19y51,n9x20y51,n10x20y50,n7x19y50\n",
            "r1 v1 Tboundary=administrative,admin_level=2,ISO3166-1:alpha2=PL Mw1@outer,w2@outer,w4@inner,n1@label\n", "r2 v1 Tboundary=administrative,admin_level=2,ISO3166-1=UA Mw2@,w3@,w99@\n",
-           "r3 v1 Tboundary=administrative,admin_level=4,ISO3166-1=XX Mw1@\n"]
+           "r4 v1 Tboundary=administrative,admin_level=2,ISO3166-1=DE Mw1@outer,w98@outer\n", "r3 v1 Tboundary=administrative,admin_level=4,ISO3166-1=XX Mw1@\n"]
     opl[1] = "w2 v1 T Nn1x18y48,n4x23y48\n"
     opl += ["w5 v1 T Nn3x23y54,n4x23y48\n"]
     opl[4], opl[5] = opl[4].replace("w2@outer", "w2@outer,w5@outer"), opl[5].replace("w2@", "w5@")
