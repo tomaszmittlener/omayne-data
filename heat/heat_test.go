@@ -70,9 +70,9 @@ func TestModes(t *testing.T) {
 func TestFiles(t *testing.T) {
 	work, folder := t.TempDir(), t.TempDir()
 	ids, dump := map[int64]bool{}, "<gpx>\n"
-	add := func(id int, north float64, timed bool, l [2]float64) {
+	add := func(id int, north float64, timed bool, l ...[2]float64) {
 		ids[int64(id)] = true
-		dump += gpx(id, "", north, timed, l)
+		dump += gpx(id, "", north, timed, l...)
 	}
 	for id := range 3 {
 		add(10+id, 0, true, [2]float64{120, 4.5}) // three on foot on one path
@@ -85,9 +85,19 @@ func TestFiles(t *testing.T) {
 	add(30, .02, false, [2]float64{60, 4.5})            // no time: unknown
 	add(31, .02, false, [2]float64{60, 4.5})
 	add(32, .02, false, [2]float64{60, 4.5})
+	for i, l := range [][][2]float64{{{60, 19}}, {{30, 23}, {30, 30}}, {{60, 19}}} { // on a path, on asphalt, on a forest road
+		for id := range 3 {
+			add(40+10*i+id, .03+.01*float64(i), true, l...)
+		}
+	}
+	way := func(id int, tags string, north float64) string {
+		return fmt.Sprintf("n%d v1\nw%d v1 dV c0 t i0 u T%s,name=A%%20%%B Nn1x15.6y%.7f,n2x16.3y%.7f\n", id, id, tags, 50.77+north, 50.77+north)
+	}
+	streets := way(1, "highway=path,surface=ground", .03) + way(2, "highway=tertiary,surface=asphalt", .04) + way(3, "highway=track,tracktype=grade2", .05) + way(4, "highway=track", .0504) + way(5, "building=yes", .03)
 	want := map[string]bool{"E15_N50": true}
 	r := read(strings.NewReader(dump+"</gpx>\n"), ids, want, work)
-	if r.Traces["used"] != 9 || r.Traces["not public any more"] != 1 || r.Traces["nothing left"] != 1 {
+	kindsOf(strings.NewReader(streets), work, want, r)
+	if r.Traces["used"] != 18 || r.Traces["not public any more"] != 1 || r.Traces["nothing left"] != 1 {
 		t.Fatal(r.Traces)
 	}
 	info := build(work, folder, latest{Release: "x"})
@@ -102,12 +112,21 @@ func TestFiles(t *testing.T) {
 		t.Fatal("the square of Karpacz", x[:8])
 	}
 	c := info.Cells
-	if c["bicycle"] != 0 || c["car"] != 0 || c["foot"] < 500 || c["unknown"] < 250 || c["all"] < c["foot"]+c["unknown"] {
+	k := info.Ridden
+	if k["untyped"] != 0 || k["road"] < 1000 || k["gravel"] < 700 || k["mtb"] < 700 || k["road"]+k["gravel"]+k["mtb"] != c["bicycle"] {
+		t.Error(k, c)
+	}
+	if c["bicycle"] < 2400 || c["car"] != 0 || c["foot"] < 500 || c["unknown"] < 250 || c["all"] < c["foot"]+c["unknown"]+c["bicycle"] {
 		t.Error(c)
 	}
 	entry := data[8:]
 	at, size := uint32(entry[8])|uint32(entry[9])<<8|uint32(entry[10])<<16, uint32(entry[12])|uint32(entry[13])<<8|uint32(entry[14])<<16
 	layers := must(unpack(data[at : at+size]))
+	for cell, kind := range layers[len(Layers)] {
+		if want := []int{untyped, untyped, untyped, mtb, road, gravel}[int(math.Round((math.Atan(math.Sinh(math.Pi*(1-2*float64(cell>>Zoom)/(1<<Zoom))))*180/math.Pi-50.77)*100))]; int(kind) != want {
+			t.Fatal("kind", kind, "not", want)
+		}
+	}
 	hidden := row(50.78)
 	start := column(15.7) + Trim/24
 	for cell := range layers[4] {
@@ -123,5 +142,24 @@ func TestFiles(t *testing.T) {
 	ok(os.WriteFile(filepath.Join(folder, "E15_N50.heat"), broken, 0o644))
 	if check(folder, nil) == nil {
 		t.Error("a broken file passed")
+	}
+}
+
+func TestKinds(t *testing.T) {
+	for want, its := range [][][4]int{
+		untyped: {{3, 0, 0, 0}, {2, 1, 0, 0}, {0, 2, 2, 0}, {5, 2, 0, 0}},
+		road:    {{1, 2, 0, 0}, {0, 3, 2, 0}},
+		mtb:     {{4, 0, 0, 2}, {0, 1, 1, 2}},
+	} {
+		for _, k := range its {
+			if int(most(k)) != want {
+				t.Error(k, Kinds[most(k)], "not", Kinds[want])
+			}
+		}
+	}
+	for text, want := range map[string]int{"Rennradtour": road, "MTB Tour": mtb, "mtb or gravel": untyped, "Radtour": untyped, "Szosowo po Dolnym Śląsku": road} {
+		if kindTold(text) != want {
+			t.Error(text, Kinds[kindTold(text)])
+		}
 	}
 }

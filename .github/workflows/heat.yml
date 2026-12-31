@@ -9,6 +9,9 @@ on:
       licence: # the traces before September 2012 came under CC BY-SA, later ones under ODbL
         description: Licence of the result
         default: CC BY-SA 2.0
+      roads: # europe is right; a small one, such as europe/germany/sachsen, is for a test on another branch
+        description: Geofabrik extract with the roads under the bicycles
+        default: europe
 
 permissions:
   contents: write
@@ -23,14 +26,15 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       SOURCE: ${{ inputs.source }}
       LICENCE: ${{ inputs.licence }}
+      ROADS: ${{ inputs.roads }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: "1.27"
           cache: false
-      - run: sudo apt-get update -q && sudo apt-get install -qy lbzip2
-      - run: cd heat && go vet heat.go && go test heat.go heat_test.go && go build -o "$RUNNER_TEMP/heat" heat.go
+      - run: sudo apt-get update -q && sudo apt-get install -qy lbzip2 osmium-tool
+      - run: cd heat && go vet heat.go bikes.go && go test heat.go bikes.go heat_test.go && go build -o "$RUNNER_TEMP/heat" heat.go bikes.go
 
       - name: Load
         run: |
@@ -49,6 +53,22 @@ jobs:
           time lbzip2 -dc dump.gpx.bz2 | "$RUNNER_TEMP/heat" read ids.txt "$GITHUB_WORKSPACE/v1/latest.json" cells
           rm dump.gpx.bz2; du -sh cells; df -h .
 
+      - name: Roads under the bicycles
+        run: |
+          set -o pipefail
+          cd "$WORK"
+          # "latest" leads to a file with a date. Every night it leads to another one, also in the middle of a download.
+          url=$(curl -fsSIL --retry 8 --retry-delay 60 --retry-all-errors -A omayne-data -o /dev/null -w '%{url_effective}' "https://download.geofabrik.de/$ROADS-latest.osm.pbf")
+          time curl -fsSL --retry 8 --retry-delay 60 --retry-all-errors -C - -A omayne-data -o all.pbf "$url"
+          sum=$(curl -fsSL --retry 8 --retry-delay 60 --retry-all-errors -A omayne-data "$url.md5" | cut -d ' ' -f 1)
+          echo "$sum  all.pbf" | md5sum -c
+          time osmium tags-filter --no-progress -o roads.pbf all.pbf w/highway
+          rm all.pbf; ls -la; df -h .
+          # The places of the nodes lie in a file: for all of Europe they are too many for the memory.
+          time osmium add-locations-to-ways --no-progress -i sparse_file_array,"$PWD/places" -f opl,locations_on_ways=true -o - roads.pbf |
+            "$RUNNER_TEMP/heat" roads "$GITHUB_WORKSPACE/v1/latest.json" cells
+          rm -f roads.pbf places; du -sh cells; df -h .
+
       - name: Files
         run: |
           RELEASE="heat-$(date -u +%Y%m%d)-${{ github.run_number }}"
@@ -60,6 +80,7 @@ jobs:
 
       # The app follows heat/v1/latest.json, so nothing changes for it before the last step.
       - name: Release
+        if: inputs.roads == 'europe'
         run: |
           gh release view "$RELEASE" >/dev/null 2>&1 || gh release create "$RELEASE" --title "$RELEASE" --latest=false \
             --notes "Where people walk, ride and drive: counts of GPS traces. © OpenStreetMap contributors, $LICENCE. Not a part of the trails (data-...), which have another licence."
@@ -79,7 +100,7 @@ jobs:
           cp ../out/latest.json . && cd .. && "$RUNNER_TEMP/heat" check up heat/v1/latest.json
 
       - name: Make it current
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && inputs.roads == 'europe'
         run: |
           mkdir -p heat/v1 && cp out/latest.json heat/v1/latest.json
           git config user.name "github-actions[bot]"

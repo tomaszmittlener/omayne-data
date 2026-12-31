@@ -1,6 +1,7 @@
 // Where people walk, ride and drive: counts of different GPS traces from the dump of OpenStreetMap, see README.md beside it.
 //
 //	lbzip2 -dc dump.gpx.bz2 | heat read identifiable.txt ../v1/latest.json work   traces to loose cells
+//	osmium ... -f opl,locations_on_ways=true | heat roads ../v1/latest.json work   the kind of each bicycle ride, by the roads under it
 //	heat build work out release source "credit"                                    cells to files
 //	heat check out [previous latest.json]
 package main
@@ -36,6 +37,7 @@ const (
 	Trim     = 200.0
 	Base     = "https://github.com/tomaszmittlener/omayne-data/releases/download/"
 	entryLen = 48
+	low      = 10 // bits under a cell: two for the kind of bicycle, four for the modes near it, four for the modes in it
 )
 
 // Steps: the smallest count of each step. The exact count is not published.
@@ -423,22 +425,23 @@ func name(x, y int) string {
 }
 
 // One trace as cells: row, column, then a bit for each mode near the cell, then a bit for each mode in the cell itself.
+// Between them and the cell stands the kind of bicycle of the whole trace.
 // "Near" is the cell and the eight around it, because two receivers on one path differ by some metres.
-func cells(lines []line) []uint64 {
+func cells(lines []line, kind int) []uint64 {
 	var own []uint64
 	for _, l := range lines {
 		for i := range l.points {
 			x, y := column(l.points[i].lon), row(l.points[i].lat)
 			if i == 0 {
 				own = append(own, uint64(y)<<Zoom|uint64(x))
-				own[len(own)-1] = own[len(own)-1]<<8 | 1<<l.mode
+				own[len(own)-1] = own[len(own)-1]<<low | 1<<l.mode
 				continue
 			}
 			x0, y0 := column(l.points[i-1].lon), row(l.points[i-1].lat)
 			n := math.Ceil(max(math.Abs(x-x0), math.Abs(y-y0)))
 			for s := 1.0; s <= n; s++ {
 				c := uint64(y0+(y-y0)*s/n)<<Zoom | uint64(x0+(x-x0)*s/n)
-				if c = c<<8 | 1<<l.mode; own[len(own)-1] != c {
+				if c = c<<low | 1<<l.mode; own[len(own)-1] != c {
 					own = append(own, c)
 				}
 			}
@@ -450,9 +453,9 @@ func cells(lines []line) []uint64 {
 	for _, c := range own {
 		for dy := int64(-1); dy < 2; dy++ {
 			for dx := int64(-1); dx < 2; dx++ {
-				near := uint64(int64(c>>8)+dy<<Zoom+dx)<<8 | c&255<<4
+				near := uint64(int64(c>>low)+dy<<Zoom+dx)<<low | uint64(kind)<<8 | c&15<<4
 				if dx == 0 && dy == 0 {
-					near |= c & 255
+					near |= c & 15
 				}
 				all = append(all, near)
 			}
@@ -461,7 +464,7 @@ func cells(lines []line) []uint64 {
 	slices.Sort(all)
 	n := 0
 	for _, c := range all {
-		if n > 0 && all[n-1]>>8 == c>>8 {
+		if n > 0 && all[n-1]>>low == c>>low {
 			all[n-1] |= c
 		} else {
 			all[n] = c
@@ -641,6 +644,8 @@ type latest struct {
 	Steps   []int             `json:"steps"`
 	Layers  []string          `json:"layers"`
 	Cells   map[string]int    `json:"cells"`
+	Kinds   []string          `json:"kinds"`
+	Ridden  map[string]int    `json:"kind_cells"`
 	Files   map[string]fileOf `json:"files"`
 }
 
@@ -674,7 +679,7 @@ func (b *buckets) put(cells []uint64) (n int64) {
 	var buf []byte
 	have := false
 	for _, c := range cells {
-		x, y := int(quarterX[c>>8&(1<<Zoom-1)]), int(quarterY[c>>8>>Zoom])
+		x, y := int(quarterX[c>>low&(1<<Zoom-1)]), int(quarterY[c>>low>>Zoom])
 		if key := [2]int{floor(x, 4), floor(y, 4)}; !have || key != at {
 			if have {
 				b.open[at] = buf
@@ -702,6 +707,14 @@ func (b *buckets) put(cells []uint64) (n int64) {
 	return
 }
 
+func (b *buckets) rest() {
+	for at, buf := range b.open {
+		if len(buf) > 0 {
+			b.flush(at, buf)
+		}
+	}
+}
+
 func (b *buckets) flush(at [2]int, buf []byte) {
 	f := must(os.OpenFile(filepath.Join(b.folder, fmt.Sprintf("%d_%d.cells", at[0], at[1])), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644))
 	must(f.Write(buf))
@@ -710,6 +723,8 @@ func (b *buckets) flush(at [2]int, buf []byte) {
 
 func read(in io.Reader, ids map[int64]bool, want map[string]bool, folder string) *report {
 	b := &buckets{folder: folder, want: want, open: map[[2]int][]byte{}}
+	file := must(os.Create(filepath.Join(folder, "rides.bin")))
+	late := &rideFile{w: bufio.NewWriterSize(file, 1<<20)}
 	seen, seenMu := map[[3]int64]bool{}, sync.Mutex{}
 	first := func(k [3]int64) bool {
 		seenMu.Lock()
@@ -743,7 +758,11 @@ func read(in io.Reader, ids map[int64]bool, want map[string]bool, folder string)
 						r.Traces["nothing left"]++
 					} else {
 						r.Traces["used"]++
-						r.Entries = b.put(cells(lines))
+						if slices.ContainsFunc(lines, func(l line) bool { return l.mode == bicycle }) {
+							late.put(ride{kindTold(tr.text), lines})
+						} else {
+							r.Entries = b.put(cells(lines, untyped))
+						}
 					}
 					mine.add(r)
 				}
@@ -779,11 +798,9 @@ func read(in io.Reader, ids map[int64]bool, want map[string]bool, folder string)
 	}
 	close(work)
 	wait.Wait()
-	for at, buf := range b.open {
-		if len(buf) > 0 {
-			b.flush(at, buf)
-		}
-	}
+	b.rest()
+	ok(late.w.Flush())
+	ok(file.Close())
 	return all
 }
 
@@ -800,14 +817,17 @@ func step(n int) byte {
 type cell struct {
 	at   uint64
 	step [modes + 1]byte
+	kind byte
 }
 
 // A cell is shown when somebody went through it and enough different traces went near it.
 func count(all []uint64) (its []cell) {
 	for i := 0; i < len(all); {
 		var near, own [modes + 1]int
-		at := all[i] >> 8
-		for ; i < len(all) && all[i]>>8 == at; i++ {
+		var kinds [4]int
+		at := all[i] >> low
+		for ; i < len(all) && all[i]>>low == at; i++ {
+			kinds[all[i]>>8&3] += int(all[i] >> (4 + bicycle) & 1)
 			for m := range modes {
 				near[m] += int(all[i] >> (4 + m) & 1)
 				own[m] += int(all[i] >> m & 1)
@@ -815,7 +835,7 @@ func count(all []uint64) (its []cell) {
 			near[modes]++
 			own[modes] += int(min(all[i]&15, 1))
 		}
-		c, any := cell{at: at}, byte(0)
+		c, any := cell{at: at, kind: most(kinds)}, byte(0)
 		for m := range near {
 			if own[m] > 0 {
 				c.step[m] = step(near[m])
@@ -830,7 +850,7 @@ func count(all []uint64) (its []cell) {
 }
 
 // One square: x and y of its first cell, width and height in cells (uint32), then for each layer the number of its cells (uint32), the way
-// from each cell to the next as varints (row after row, the first from -1), and a byte with the step of each.
+// from each cell to the next as varints (row after row, the first from -1), and a byte with the step of each. At the end a byte for each cell of "bicycle": its kind.
 func pack(its []cell) []byte {
 	x0, y0, x1, y1 := uint64(math.MaxUint64), uint64(math.MaxUint64), uint64(0), uint64(0)
 	for _, c := range its {
@@ -856,6 +876,11 @@ func pack(its []cell) []byte {
 		}
 		raw = append(append(binary.LittleEndian.AppendUint32(raw, n), ways...), steps...)
 	}
+	for _, c := range its {
+		if c.step[bicycle] > 0 {
+			raw = append(raw, c.kind)
+		}
+	}
 	var b bytes.Buffer
 	f := must(flate.NewWriter(&b, 9))
 	must(f.Write(raw))
@@ -865,7 +890,7 @@ func pack(its []cell) []byte {
 
 type square struct{ x, y int }
 
-// Back again, for the check: step by cell, for each layer.
+// Back again, for the check: step by cell, for each layer, then the kinds of the bicycles.
 func unpack(data []byte) (layers []map[uint64]byte, err error) {
 	raw, err := io.ReadAll(flate.NewReader(bytes.NewReader(data)))
 	if err != nil || len(raw) < 16 {
@@ -874,7 +899,8 @@ func unpack(data []byte) (layers []map[uint64]byte, err error) {
 	u := func(i int) uint64 { return uint64(binary.LittleEndian.Uint32(raw[i:])) }
 	x0, y0, w, h := u(0), u(4), u(8), u(12)
 	raw = raw[16:]
-	for range Layers {
+	var ridden []uint64
+	for m := range Layers {
 		n := int(u(0))
 		raw = raw[4:]
 		at, its, order := int64(-1), map[uint64]byte{}, make([]uint64, n)
@@ -892,17 +918,28 @@ func unpack(data []byte) (layers []map[uint64]byte, err error) {
 			}
 		}
 		raw = raw[n:]
-		layers = append(layers, its)
+		if layers = append(layers, its); m == bicycle {
+			ridden = order
+		}
 	}
-	if len(raw) != 0 {
-		return nil, fmt.Errorf("something left at the end")
+	if len(raw) != len(ridden) {
+		return nil, fmt.Errorf("not a kind for each bicycle")
 	}
-	return layers, nil
+	kinds := map[uint64]byte{}
+	for i, c := range ridden {
+		if kinds[c] = raw[i]; int(raw[i]) >= len(Kinds) {
+			return nil, fmt.Errorf("a kind that is not there")
+		}
+	}
+	return append(layers, kinds), nil
 }
 
 func build(work, folder string, info latest) latest {
+	if _, err := os.Stat(filepath.Join(work, "rides.bin")); err == nil {
+		ok(fmt.Errorf("the bicycles still wait for the roads"))
+	}
 	paths := must(filepath.Glob(filepath.Join(work, "*.cells")))
-	parts, sum := map[square][]byte{}, make([]int, len(Layers))
+	parts, sum, kinds := map[square][]byte{}, make([]int, len(Layers)), make([]int, len(Kinds))
 	next, wait, mu := make(chan string), sync.WaitGroup{}, sync.Mutex{}
 	for range min(3, runtime.NumCPU()) { // the biggest are in the memory at once
 		wait.Go(func() {
@@ -927,6 +964,7 @@ func build(work, folder string, info latest) latest {
 						for m, s := range c.step {
 							sum[m] += int(min(s, 1))
 						}
+						kinds[c.kind] += int(min(c.step[bicycle], 1))
 					}
 					mu.Unlock()
 				}
@@ -945,6 +983,10 @@ func build(work, folder string, info latest) latest {
 	info.Zoom, info.Steps, info.Layers, info.Cells, info.Files = Zoom, Steps, Layers, map[string]int{}, map[string]fileOf{}
 	for m, l := range Layers {
 		info.Cells[l] = sum[m]
+	}
+	info.Kinds, info.Ridden = Kinds, map[string]int{}
+	for k, n := range Kinds {
+		info.Ridden[n] = kinds[k]
 	}
 	for file, its := range files {
 		sort.Slice(its, func(i, j int) bool { return its[i].x < its[j].x || its[i].x == its[j].x && its[i].y < its[j].y })
@@ -972,7 +1014,7 @@ func check(folder string, before *latest) error {
 	if err := json.Unmarshal(must(os.ReadFile(filepath.Join(folder, "latest.json"))), &info); err != nil {
 		return err
 	}
-	found := make([]int, len(Layers))
+	found, kinds := make([]int, len(Layers)), make([]int, len(Kinds))
 	for file, its := range info.Files {
 		data, err := os.ReadFile(filepath.Join(folder, file+".heat"))
 		if err != nil {
@@ -998,7 +1040,10 @@ func check(folder string, before *latest) error {
 			if err != nil {
 				return fmt.Errorf("%s: square %d %d: %w", file, x, y, err)
 			}
-			for m, its := range layers {
+			for _, k := range layers[len(Layers)] {
+				kinds[k]++
+			}
+			for m, its := range layers[:len(Layers)] {
 				found[m] += len(its)
 				for c := range its {
 					if int(quarterX[c&(1<<Zoom-1)]) != x || int(quarterY[c>>Zoom]) != y {
@@ -1006,6 +1051,14 @@ func check(folder string, before *latest) error {
 					}
 				}
 			}
+		}
+	}
+	for k, n := range Kinds {
+		if kinds[k] != info.Ridden[n] {
+			return fmt.Errorf("%d cells of %s, not %d", kinds[k], n, info.Ridden[n])
+		}
+		if before != nil && float64(kinds[k]) < .8*float64(before.Ridden[n]) {
+			return fmt.Errorf("%s: %d cells, before %d", n, kinds[k], before.Ridden[n])
 		}
 	}
 	for m, l := range Layers {
@@ -1019,6 +1072,26 @@ func check(folder string, before *latest) error {
 	return nil
 }
 
+// The files of the trails say what is Europe.
+func filesOf(path string) map[string]bool {
+	var trails latest
+	ok(json.Unmarshal(must(os.ReadFile(path)), &trails))
+	want := map[string]bool{}
+	for f := range trails.Files {
+		want[f] = true
+	}
+	if len(want) < 50 {
+		ok(fmt.Errorf("%d files of Europe cannot be right", len(want)))
+	}
+	return want
+}
+
+func (r *report) write(folder string) {
+	b := must(json.MarshalIndent(r, "", " "))
+	ok(os.WriteFile(filepath.Join(folder, "report.json"), b, 0o644))
+	fmt.Println(string(b))
+}
+
 func main() {
 	args := os.Args[1:]
 	switch {
@@ -1028,19 +1101,16 @@ func main() {
 			n, _ := number(l)
 			ids[int64(n)] = true
 		}
-		var trails latest
-		ok(json.Unmarshal(must(os.ReadFile(args[2])), &trails))
-		want := map[string]bool{}
-		for f := range trails.Files {
-			want[f] = true
-		}
-		if len(ids) < 1000000 || len(want) < 50 {
-			ok(fmt.Errorf("%d public traces and %d files of Europe cannot be right", len(ids), len(want)))
+		if len(ids) < 1000000 {
+			ok(fmt.Errorf("%d public traces cannot be right", len(ids)))
 		}
 		ok(os.MkdirAll(args[3], 0o755))
-		r := must(json.MarshalIndent(read(os.Stdin, ids, want, args[3]), "", " "))
-		ok(os.WriteFile(filepath.Join(args[3], "report.json"), r, 0o644))
-		fmt.Println(string(r))
+		read(os.Stdin, ids, filesOf(args[2]), args[3]).write(args[3])
+	case len(args) == 3 && args[0] == "roads":
+		var r report
+		ok(json.Unmarshal(must(os.ReadFile(filepath.Join(args[2], "report.json"))), &r))
+		kindsOf(os.Stdin, args[2], filesOf(args[1]), &r)
+		r.write(args[2])
 	case len(args) == 6 && args[0] == "build":
 		var r report
 		ok(json.Unmarshal(must(os.ReadFile(filepath.Join(args[1], "report.json"))), &r))
@@ -1058,7 +1128,7 @@ func main() {
 		ok(check(args[1], before))
 		fmt.Println("ok")
 	default:
-		fmt.Fprintln(os.Stderr, "read | build | check, see the top of heat.go")
+		fmt.Fprintln(os.Stderr, "read | roads | build | check, see the top of heat.go")
 		os.Exit(2)
 	}
 }
