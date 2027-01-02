@@ -11,7 +11,10 @@ the same extract and in the same release, but in files of their own: an app load
 The JSON of a square of a quarter of a degree has two keys, each only when there is something:
 
 - `places`: for each kind `l`, longitude and latitude in turns in 1/100000 of a degree, and `n`, the names in the same order, empty where there is none.
-  In Latin letters when somebody wrote them down so.
+  In Latin letters when somebody wrote them down so. `d`, only when there is something, holds details: the number of the place in `n`, and its raw tags out of
+  `shelter_type`, `backcountry`, `tents`, `capacity`, `fireplace`, `bench`, `drinking_water`, `toilets`, `shower`, `power_supply`, `fee`, `charge`, `reservation`, `access`,
+  `opening_hours`, `seasonal`, `intermittent`, `supervised`, `surface`, `description`, `website` and `phone` (also from `contact:`), and for drinking water `man_made`,
+  `natural` or `amenity`: where it comes from. No value is longer than 200 letters. A missing one means that nobody wrote it down, not "no".
 - `starts`: `l`, a place, and `r`, the trails that start or end there, each with `id` and the raw `tags` (`route`, `name`, `ref`, `colour`, `osmc:symbol`).
 
 | Kind | What |
@@ -23,6 +26,10 @@ The JSON of a square of a quarter of a degree has two keys, each only when there
 | `wilderness_hut` | `tourism=wilderness_hut`, `shelter_type=basic_hut` |
 | `shelter` | `amenity=shelter` that is not for a bus stop, animals, smokers or changing. One without `shelter_type` is left out when a bus stop is within about 50 m |
 | `bicycle_repair_station` | a stand with tools and a pump |
+| `train_station` | `railway=station` or `halt`, without the underground, trams and museum railways |
+| `bus_station`, `ferry_terminal`, `toilets`, `shower` | `amenity=` |
+| `bathing_place` | `leisure=bathing_place` or `swimming_area` |
+| `beach` | `natural=beach` |
 
 Private, closed and ruined ones are left out. An area is one place inside it. The same name twice within 60 m is there once.
 

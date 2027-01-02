@@ -18,6 +18,10 @@ MAGIC = b"OMP1"
 SHOPS = {"supermarket", "convenience", "general", "bakery", "greengrocer", "bicycle"}
 BEDS = {"camp_site", "caravan_site", "alpine_hut", "wilderness_hut", "hostel", "guest_house", "hotel", "motel", "chalet"}
 NO_ROOF = {"public_transport", "bus_stop", "changing_rooms", "field_shelter", "smoking", "building"}  # not for walkers
+KEPT = ("shelter_type", "backcountry", "tents", "capacity", "fireplace", "bench", "drinking_water", "toilets", "shower", "power_supply", "fee", "charge", "reservation",
+        "access", "opening_hours", "seasonal", "intermittent", "man_made", "natural", "amenity", "supervised", "surface", "description")
+ALSO = {"website": ("website", "contact:website", "url"), "phone": ("phone", "contact:phone", "contact:mobile", "mobile")}
+LONGEST = 200  # letters of one value
 SAME = 40  # metres: ends of trails at one signpost
 GAP = 250  # metres: a hole in the drawing of a trail, not two ends
 
@@ -31,6 +35,14 @@ def sort(tags):
         return tags["shop"]
     if amenity == "bicycle_repair_station":
         return amenity
+    if tags.get("railway") in ("station", "halt"):
+        return None if tags.get("station") in ("subway", "light_rail", "monorail", "funicular", "miniature") or tags.get("usage") == "tourism" else "train_station"
+    if amenity in ("bus_station", "ferry_terminal", "toilets", "shower"):
+        return amenity
+    if tags.get("leisure") in ("bathing_place", "swimming_area"):
+        return "bathing_place"
+    if tags.get("natural") == "beach":
+        return "beach"
     if tags.get("tourism") in BEDS:
         return tags["tourism"]
     if amenity == "shelter":
@@ -45,13 +57,29 @@ def sort(tags):
     return "spring" if tags.get("natural") == "spring" else None
 
 
+def details(what, tags):
+    """What somebody wrote about it, as it stands there."""
+    its = {k: tags[k] for k in KEPT if tags.get(k)}
+    for k, names in ALSO.items():
+        if value := next(filter(None, map(tags.get, names)), None):
+            its[k] = value
+    if what != "drinking_water":  # only there they say where the water comes from
+        for k in ("man_made", "natural", "amenity"):
+            its.pop(k, None)
+    elif its.get("amenity") in ("drinking_water", "water_point"):
+        del its["amenity"]
+    if len(its.get("description", "")) > LONGEST:
+        its["description"] = its["description"][:LONGEST - 1].rsplit(" ", 1)[0] + "\u2026"
+    return {k: v for k, v in its.items() if len(v) <= LONGEST}
+
+
 def cell(x, y):
     """Squares of about 35 m in the middle of Europe."""
     return x // 50, y // 32
 
 
 def read(lines):
-    """Out of GeoJSON, one thing in each line: [sort, longitude, latitude, name]."""
+    """Out of GeoJSON, one thing in each line: [sort, longitude, latitude, name, details]."""
     roofs, stops = [], set()
     for line in lines:
         thing = json.loads(line.strip("\x1e\n"))
@@ -70,9 +98,9 @@ def read(lines):
         if name and not re.search(r"[A-Za-z\u00c0-\u024f]", name):
             name = tags.get("name:en") or tags.get("int_name") or tags.get("name:latin") or name
         if what == "?":
-            roofs.append(["shelter", x, y, name])
+            roofs.append(["shelter", x, y, name, details("shelter", tags)])
         else:
-            yield [what, x, y, name]
+            yield [what, x, y, name, details(what, tags)]
     for roof in roofs:
         a, b = cell(roof[1], roof[2])
         if not any((a + i, b + j) in stops for i in (-1, 0, 1) for j in (-1, 0, 1)):
@@ -146,16 +174,24 @@ def starts(listed, ways):
 def write(folder, release, found, listed, ways):
     side = round(SIDE * 100_000)
     squares, counts, seen = {}, Counter(), {}
-    for what, x, y, name in sorted(found):
+    for what, x, y, name, about in sorted(found, key=lambda place: place[:4]):
         if name:  # drawn as a house and once more as a point in it
             twins = seen.setdefault((what, name), {}).setdefault((x // 400, y // 400), [])
-            if any(far((x, y), twin) < 60 for twin in twins):
+            twin = next((twin for twin in twins if far((x, y), twin[0]) < 60), None)
+            if twin:
+                twin[1].update({**about, **twin[1]})
                 continue
-            twins.append((x, y))
-        its = squares.setdefault((x // side, y // side), {}).setdefault("places", {}).setdefault(what, {"l": [], "n": []})
+            twins.append(((x, y), about))
+        its = squares.setdefault((x // side, y // side), {}).setdefault("places", {}).setdefault(what, {"l": [], "n": [], "d": {}})
+        its["d"][str(len(its["n"]))] = about
         its["l"] += [x, y]
         its["n"].append(name)
         counts[what] += 1
+    for content in squares.values():
+        for its in content["places"].values():
+            its["d"] = {i: about for i, about in its["d"].items() if about}
+            if not its["d"]:
+                del its["d"]
     for start in starts(listed, ways):
         squares.setdefault((start["l"][0] // side, start["l"][1] // side), {}).setdefault("starts", []).append(start)
         counts["start"] += 1
@@ -173,6 +209,7 @@ def check(folder, previous=None, known=KNOWN):
         for square, content in squares_of(path, MAGIC):
             here[square] = (sum(len(its["n"]) for its in content.get("places", {}).values()), len(content.get("starts", ())))
             assert all(len(its["l"]) == 2 * len(its["n"]) for its in content.get("places", {}).values()), square
+            assert all(int(i) < len(its["n"]) for its in content.get("places", {}).values() for i in its.get("d", ())), square
     for square in known:
         assert here.get(square, (0, 0))[0] >= 50 and here[square][1] >= 10, f"{here.get(square)} places and starts in {square}"
     for what, count in (previous or {}).get("counts", {}).items():
@@ -197,14 +234,18 @@ def test():
     assert {tuple(s["l"]): [r["id"] for r in s["r"]] for s in starts(listed, ways)}[(0, 2000)] == [2, 3]
     assert [sort(t) for t in ({"shop": "bakery"}, {"shop": "florist"}, {"amenity": "shelter", "shelter_type": "public_transport"}, {"amenity": "shelter"}, {"amenity": "shelter", "shelter_type": "basic_hut"},
                               {"natural": "spring"}, {"natural": "spring", "drinking_water": "no"}, {"natural": "spring", "drinking_water": "yes"}, {"amenity": "fountain"}, {"tourism": "hotel", "access": "private"},
-                              {"amenity": "bicycle_repair_station"})] == ["bakery", None, None, "?", "wilderness_hut", "spring", None, "drinking_water", None, None, "bicycle_repair_station"]
+                              {"railway": "halt"}, {"railway": "station", "station": "subway"}, {"natural": "beach"}, {"amenity": "bicycle_repair_station"})] == ["bakery", None, None, "?", "wilderness_hut", "spring", None, "drinking_water", None, None, "train_station", None, "beach", "bicycle_repair_station"]
+    assert details("shelter", {"amenity": "shelter", "fireplace": "yes", "contact:phone": "1", "url": "x" * 300, "name": "A"}) == {"fireplace": "yes", "phone": "1"}
+    assert details("drinking_water", {"amenity": "drinking_water", "man_made": "water_tap"}) == {"man_made": "water_tap"}
+    long = details("hotel", {"description": "word " * 90})["description"]
+    assert len(long) <= LONGEST and long.endswith("word\u2026"), long
     thing = lambda lon, lat, **tags: json.dumps({"id": "n1", "properties": tags, "geometry": {"type": "Point", "coordinates": [lon, lat]}})
-    got = list(read([thing(15.6, 50.8, amenity="shelter"), thing(15.7, 50.8, amenity="shelter"), thing(15.6002, 50.8001, highway="bus_stop"), thing(15.6, 50.8, shop="bakery", name="Αρτος", **{"name:en": "Bread"})]))
-    assert got == [["bakery", 1560000, 5080000, "Bread"], ["shelter", 1570000, 5080000, ""]], got
+    got = list(read([thing(15.6, 50.8, amenity="shelter"), thing(15.7, 50.8, amenity="shelter"), thing(15.6002, 50.8001, highway="bus_stop"), thing(15.6, 50.8, shop="bakery", name="Αρτος", opening_hours="24/7", **{"name:en": "Bread"})]))
+    assert got == [["bakery", 1560000, 5080000, "Bread", {"opening_hours": "24/7"}], ["shelter", 1570000, 5080000, "", {}]], got
     with tempfile.TemporaryDirectory() as folder:
-        write(folder, "data-1", got + [["bakery", 1560010, 5080010, "Bread"], ["bakery", 1561000, 5080000, "Bread"]], listed, ways)
+        write(folder, "data-1", got + [["bakery", 1560010, 5080010, "Bread", {"phone": "1", "opening_hours": "off"}], ["bakery", 1561000, 5080000, "Bread", {}]], listed, ways)
         square = dict(squares_of(os.path.join(folder, "E15_N50.places"), MAGIC))[(62, 203)]
-        assert square == {"places": {"bakery": {"l": [1560000, 5080000, 1561000, 5080000], "n": ["Bread", "Bread"]}, "shelter": {"l": [1570000, 5080000], "n": [""]}}}, square
+        assert square == {"places": {"bakery": {"l": [1560000, 5080000, 1561000, 5080000], "n": ["Bread", "Bread"], "d": {"0": {"opening_hours": "24/7", "phone": "1"}}}, "shelter": {"l": [1570000, 5080000], "n": [""]}}}, square
         assert json.load(open(os.path.join(folder, "places.json")))["counts"] == {"bakery": 2, "shelter": 1, "start": 4}
         check(folder, {"counts": {"start": 4}}, known=())
         for bad in (lambda: check(folder, {"counts": {"start": 9}}, known=()), lambda: check(folder)):

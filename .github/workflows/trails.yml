@@ -47,8 +47,8 @@ jobs:
           echo "$sum  ${url##*/}" | md5sum -c
           trails=(r/route=hiking,foot,bicycle,mtb w/highway=via_ferrata)
           points=(nwr/natural=spring,glacier nwr/tourism=alpine_hut,wilderness_hut nwr/shelter_type=basic_hut nwr/historic=castle "nwr/tower:type=*observation*")
-          places=(nwr/shop=supermarket,convenience,general,bakery,greengrocer,bicycle nwr/amenity=drinking_water,water_point,fountain,shelter,bicycle_repair_station
-            nwr/man_made=water_tap,water_well nwr/natural=spring nwr/tourism=camp_site,caravan_site,alpine_hut,wilderness_hut,hostel,guest_house,hotel,motel,chalet n/highway=bus_stop)
+          places=(nwr/shop=supermarket,convenience,general,bakery,greengrocer,bicycle nwr/amenity=drinking_water,water_point,fountain,shelter,bicycle_repair_station,bus_station,ferry_terminal,toilets,shower
+            nwr/man_made=water_tap,water_well nwr/natural=spring,beach nwr/leisure=bathing_place,swimming_area nwr/railway=station,halt nwr/tourism=camp_site,caravan_site,alpine_hut,wilderness_hut,hostel,guest_house,hotel,motel,chalet n/highway=bus_stop)
           # The big file is read once.
           osmium tags-filter --no-progress -o both.pbf "${url##*/}" "${trails[@]}" "${points[@]}" "${places[@]}"
           rm "${url##*/}"
